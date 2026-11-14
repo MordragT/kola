@@ -111,11 +111,17 @@ fn parse_module_tree<'t>(
     report: &mut Report,
 ) -> Result<Id<node::ModuleRef>, Failure> {
     let checkpoint = input.state.checkpoint();
+    let parent = input.state.current_module;
     let key = input.state.next_module_key();
+    input.state.parents.push((key, parent));
 
-    let parent = std::mem::replace(&mut input.state.builder, Tree::default());
+    let previous_module = input.state.current_module;
+    input.state.current_module = key;
+
+    let parent_tree = std::mem::replace(&mut input.state.builder, Tree::default());
     let result = module_parser().parse(input, report);
-    let child = std::mem::replace(&mut input.state.builder, parent);
+    let child = std::mem::replace(&mut input.state.builder, parent_tree);
+    input.state.current_module = previous_module;
 
     match result {
         Ok(root) => {
@@ -192,11 +198,10 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleBody>> for ModuleCombinator {
                 if ty_scheme.is_none() && value.is_none() {
                     let mut report = Report::new();
                     report.add_issue(
-                        Issue::error(
-                            "Binding needs either a type annotation or a body",
-                            0,
-                        )
-                        .with_help("Write `x : T` for an abstract member or `x = e` for a definition."),
+                        Issue::error("Binding needs either a type annotation or a body", 0)
+                            .with_help(
+                                "Write `x : T` for an abstract member or `x = e` for a definition.",
+                            ),
                     );
                     state.recovered.append(report);
 
@@ -222,9 +227,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleBody>> for ModuleCombinator {
             ctrl(CtrlT::COLON)
                 .ignore_then(module_type_parser().throw("Expected module type after ':'"))
                 .or_not(),
-            op(OpT::ASSIGN)
-                .ignore_then(module_expr_parser())
-                .or_not(),
+            op(OpT::ASSIGN).ignore_then(module_expr_parser()).or_not(),
         ))
         .map_with(|(vis, name, ty, value), loc, input: &mut ParseInput<'t>| {
             let state: &mut State = input.state();
@@ -232,8 +235,9 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleBody>> for ModuleCombinator {
             if ty.is_none() && value.is_none() {
                 let mut report = Report::new();
                 report.add_issue(
-                    Issue::error("Module binding needs either a signature or a body", 0)
-                        .with_help("Write `module m : S` for an abstract submodule or `module m = M`."),
+                    Issue::error("Module binding needs either a signature or a body", 0).with_help(
+                        "Write `module m : S` for an abstract submodule or `module m = M`.",
+                    ),
                 );
                 state.recovered.append(report);
 
@@ -2124,7 +2128,8 @@ mod tests {
             binds.nth(0).cast::<node::ValueBind>().then(|bind| {
                 (
                     bind.project(|b| b.name).assert_name("x", &interner),
-                    bind.project_opt_as::<node::LiteralExpr, _>(|b| b.value).assert_some()
+                    bind.project_opt_as::<node::LiteralExpr, _>(|b| b.value)
+                        .assert_some()
                         .assert_eq(node::LiteralExpr::Num(10.0)),
                 )
             }),
@@ -2214,7 +2219,8 @@ mod tests {
             .then(|bind| {
                 (
                     bind.project(|b| b.name).assert_name("x", &interner),
-                    bind.project_opt_as::<node::LiteralExpr, _>(|b| b.value).assert_some()
+                    bind.project_opt_as::<node::LiteralExpr, _>(|b| b.value)
+                        .assert_some()
                         .assert_eq(node::LiteralExpr::Num(10.0)),
                 )
             })
@@ -2286,7 +2292,8 @@ mod tests {
             .then(|bind| {
                 (
                     bind.project(|b| b.name).assert_name("x", &interner),
-                    bind.project_opt_as::<node::LiteralExpr, _>(|b| b.value).assert_some()
+                    bind.project_opt_as::<node::LiteralExpr, _>(|b| b.value)
+                        .assert_some()
                         .assert_eq(node::LiteralExpr::Num(10.0)),
                 )
             })
@@ -2325,8 +2332,11 @@ mod tests {
     fn abstract_module_bind() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } =
-            try_parse_str_with("{ module db : { x : Num } }", module_parser(), &mut interner);
+        let ParseResult { node, builder, .. } = try_parse_str_with(
+            "{ module db : { x : Num } }",
+            module_parser(),
+            &mut interner,
+        );
 
         node.query()
             .project_slice(|body| body.0)
@@ -2418,8 +2428,11 @@ mod tests {
     fn module_merge_expr_chain_is_left_assoc() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } =
-            try_parse_str_with("{ module c = a with b over d }", module_parser(), &mut interner);
+        let ParseResult { node, builder, .. } = try_parse_str_with(
+            "{ module c = a with b over d }",
+            module_parser(),
+            &mut interner,
+        );
 
         node.query()
             .project_slice(|body| body.0)
@@ -2430,23 +2443,26 @@ mod tests {
             .then(|outer| {
                 (
                     outer.inspect(|m| assert_eq!(m.op, node::ModuleOp::Over)),
-                    outer.project(|m| m.lhs).cast::<node::ModuleMergeExpr>().then(|inner| {
-                        (
-                            inner.inspect(|m| assert_eq!(m.op, node::ModuleOp::With)),
-                            inner
-                                .project(|m| m.lhs)
-                                .cast::<node::ModulePath>()
-                                .project_slice(|p| p.0)
-                                .nth(0)
-                                .assert_name("a", &interner),
-                            inner
-                                .project(|m| m.rhs)
-                                .cast::<node::ModulePath>()
-                                .project_slice(|p| p.0)
-                                .nth(0)
-                                .assert_name("b", &interner),
-                        )
-                    }),
+                    outer
+                        .project(|m| m.lhs)
+                        .cast::<node::ModuleMergeExpr>()
+                        .then(|inner| {
+                            (
+                                inner.inspect(|m| assert_eq!(m.op, node::ModuleOp::With)),
+                                inner
+                                    .project(|m| m.lhs)
+                                    .cast::<node::ModulePath>()
+                                    .project_slice(|p| p.0)
+                                    .nth(0)
+                                    .assert_name("a", &interner),
+                                inner
+                                    .project(|m| m.rhs)
+                                    .cast::<node::ModulePath>()
+                                    .project_slice(|p| p.0)
+                                    .nth(0)
+                                    .assert_name("b", &interner),
+                            )
+                        }),
                     outer
                         .project(|m| m.rhs)
                         .cast::<node::ModulePath>()
@@ -2462,8 +2478,11 @@ mod tests {
     fn module_merge_expr_parenthesized() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } =
-            try_parse_str_with("{ module c = a with (b over d) }", module_parser(), &mut interner);
+        let ParseResult { node, builder, .. } = try_parse_str_with(
+            "{ module c = a with (b over d) }",
+            module_parser(),
+            &mut interner,
+        );
 
         node.query()
             .project_slice(|body| body.0)
@@ -2480,23 +2499,26 @@ mod tests {
                         .project_slice(|p| p.0)
                         .nth(0)
                         .assert_name("a", &interner),
-                    outer.project(|m| m.rhs).cast::<node::ModuleMergeExpr>().then(|inner| {
-                        (
-                            inner.inspect(|m| assert_eq!(m.op, node::ModuleOp::Over)),
-                            inner
-                                .project(|m| m.lhs)
-                                .cast::<node::ModulePath>()
-                                .project_slice(|p| p.0)
-                                .nth(0)
-                                .assert_name("b", &interner),
-                            inner
-                                .project(|m| m.rhs)
-                                .cast::<node::ModulePath>()
-                                .project_slice(|p| p.0)
-                                .nth(0)
-                                .assert_name("d", &interner),
-                        )
-                    }),
+                    outer
+                        .project(|m| m.rhs)
+                        .cast::<node::ModuleMergeExpr>()
+                        .then(|inner| {
+                            (
+                                inner.inspect(|m| assert_eq!(m.op, node::ModuleOp::Over)),
+                                inner
+                                    .project(|m| m.lhs)
+                                    .cast::<node::ModulePath>()
+                                    .project_slice(|p| p.0)
+                                    .nth(0)
+                                    .assert_name("b", &interner),
+                                inner
+                                    .project(|m| m.rhs)
+                                    .cast::<node::ModulePath>()
+                                    .project_slice(|p| p.0)
+                                    .nth(0)
+                                    .assert_name("d", &interner),
+                            )
+                        }),
                 )
             })
             .run(&builder);
@@ -2555,7 +2577,13 @@ mod tests {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().is_some_and(|ext| ext == "kl") {
-                    paths.push(path.strip_prefix(root).unwrap().to_str().unwrap().to_owned());
+                    paths.push(
+                        path.strip_prefix(root)
+                            .unwrap()
+                            .to_str()
+                            .unwrap()
+                            .to_owned(),
+                    );
                 }
             }
         }
@@ -2600,14 +2628,16 @@ mod tests {
             binds.nth(0).cast::<node::ValueBind>().then(|bind| {
                 (
                     bind.project(|b| b.name).assert_name("x", &interner),
-                    bind.project_opt_as::<node::LiteralExpr, _>(|b| b.value).assert_some()
+                    bind.project_opt_as::<node::LiteralExpr, _>(|b| b.value)
+                        .assert_some()
                         .assert_eq(node::LiteralExpr::Num(10.0)),
                 )
             }),
             binds.nth(1).cast::<node::ValueBind>().then(|bind| {
                 (
                     bind.project(|b| b.name).assert_name("y", &interner),
-                    bind.project_opt_as::<node::LiteralExpr, _>(|b| b.value).assert_some()
+                    bind.project_opt_as::<node::LiteralExpr, _>(|b| b.value)
+                        .assert_some()
                         .assert_eq(node::LiteralExpr::Num(20.0)),
                 )
             }),

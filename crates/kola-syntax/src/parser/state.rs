@@ -13,6 +13,8 @@ pub struct StateCheckpoint {
     pub tokens: usize,
     pub builder: TreeCheckpoint,
     pub modules: usize,
+    pub parents: usize,
+    pub current_module: ModuleKey,
     pub next_module: u32,
     pub recovered: ReportCheckpoint,
 }
@@ -23,7 +25,9 @@ pub struct State<'t> {
     pub interner: &'t mut StrInterner,
     pub builder: Tree,
     pub modules: Vec<(ModuleKey, Tree)>,
+    pub parents: Vec<(ModuleKey, ModuleKey)>,
     pub root_module: ModuleKey,
+    pub current_module: ModuleKey,
     pub next_module: u32,
     pub recovered: Report,
 }
@@ -35,7 +39,9 @@ impl<'t> State<'t> {
             interner,
             builder: Tree::default(),
             modules: Vec::new(),
+            parents: Vec::new(),
             root_module: ModuleKey::new(0),
+            current_module: ModuleKey::new(0),
             next_module: 1,
             recovered: Report::new(),
         }
@@ -79,6 +85,8 @@ impl<'t> State<'t> {
             tokens: self.tokens.len(),
             builder: self.builder.checkpoint(),
             modules: self.modules.len(),
+            parents: self.parents.len(),
+            current_module: self.current_module,
             next_module: self.next_module,
             recovered: self.recovered.checkpoint(),
         }
@@ -89,6 +97,8 @@ impl<'t> State<'t> {
         self.tokens.truncate(cp.tokens);
         self.builder.restore(&cp.builder);
         self.modules.truncate(cp.modules);
+        self.parents.truncate(cp.parents);
+        self.current_module = cp.current_module;
         self.next_module = cp.next_module;
         self.recovered.reset(cp.recovered);
     }
@@ -110,6 +120,9 @@ impl<'t> State<'t> {
         let mut source = SourceTrees::from_root(self.root_module, self.builder.finish(root));
         for (key, tree) in self.modules {
             source.insert(key, tree);
+        }
+        for (child, parent) in self.parents {
+            source.set_parent(child, parent);
         }
         source
     }

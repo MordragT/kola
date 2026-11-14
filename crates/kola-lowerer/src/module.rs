@@ -109,7 +109,7 @@ use kola_ir::{
 };
 use kola_print::prelude::*;
 use kola_resolver::{
-    db::{Db, ModuleView},
+    db::{Db, Module},
     symbol::{ModuleSym, ValueSym},
 };
 use kola_tree::prelude::IdExt;
@@ -174,10 +174,10 @@ pub struct LoweredModule {
 /// A `LoweredModule` containing the compiled IR that evaluates to the module's export record.
 pub fn lower_module(
     next: InstrId<ir::Expr>,
-    view: ModuleView<'_>,
+    view: Module<'_>,
     builder: &mut IrBuilder,
 ) -> InstrId<ir::Expr> {
-    let id = view.sym.id();
+    let id = view.sym().id();
 
     // Start with the module result (record creation)
     let bind = ir::Symbol::new(id);
@@ -187,14 +187,16 @@ pub fn lower_module(
         next,
     };
 
+    let tree = view.tree().expect("source module has no tree");
+
     // Collect field information first
-    for &value_sym in view.value_order {
-        let (id, tree) = view.value_node(value_sym);
+    for entry in view.value_order() {
+        let id = entry.id;
         if id.get(tree).value.is_none() {
             continue;
         }
         let label = id.get(tree).name.get(tree).0;
-        let hole = Symbol::new(view.module.nodes.get_unchecked(id).id());
+        let hole = Symbol::new(view.nodes().get_unchecked(id).id());
         fields.add_field((label, ir::Atom::Symbol(hole)), builder);
     }
 
@@ -204,15 +206,15 @@ pub fn lower_module(
     // Now process value bindings in reverse order to build let-chain
     let mut next = record_expr;
 
-    for &value_sym in view.value_order.iter().rev() {
-        let (id, tree) = view.value_node(value_sym);
+    for entry in view.value_order().iter().rev() {
+        let id = entry.id;
         let value_bind = id.get(tree);
-        let hole = Symbol::new(view.module.nodes.get_unchecked(id).id());
+        let hole = Symbol::new(view.nodes().get_unchecked(id).id());
 
         let Some(value) = value_bind.value else {
             continue;
         };
-        let normalizer = Normalizer::new(value, next, hole, &view.module.nodes, builder);
+        let normalizer = Normalizer::new(value, next, hole, view.nodes(), builder);
         next = normalizer.run(tree);
     }
 
@@ -254,9 +256,13 @@ pub fn lower(
     let mut next = builder.add(ir::Expr::Ret(ir::RetExpr { arg }));
 
     for module in db.all_modules().rev() {
+        if module.is_composed() {
+            continue;
+        }
+
         next = lower_module(next, module, &mut builder);
 
-        lowered_modules.push(LoweredModule { sym: module.sym });
+        lowered_modules.push(LoweredModule { sym: module.sym() });
     }
 
     let ir = builder.finish(next);

@@ -5,8 +5,8 @@ use kola_tree::{
 };
 
 use crate::{
-    env::ModuleMap,
-    phase::{ResolvedModule, ResolvedModuleType, ResolvedType, ResolvedValue},
+    metadata::{ResolvedModule, ResolvedModuleType, ResolvedType, ResolvedValue},
+    module::ModuleTable,
     symbol::ModuleSym,
 };
 
@@ -35,7 +35,7 @@ pub enum MemberLookup {
     },
 }
 
-pub fn resolve_members(modules: &mut ModuleMap, queries: &[MemberLookup], report: &mut Report) {
+pub fn resolve_members(modules: &mut ModuleTable, queries: &[MemberLookup], report: &mut Report) {
     for query in queries {
         match *query {
             MemberLookup::Value {
@@ -49,8 +49,13 @@ pub fn resolve_members(modules: &mut ModuleMap, queries: &[MemberLookup], report
                     continue;
                 };
 
+                if let Some(diagnostic) = incomplete_target(modules, source, target, loc) {
+                    report.add_diagnostic(diagnostic);
+                    continue;
+                }
+
                 let (target_loc, definition) = {
-                    let module = &modules[&target];
+                    let module = &modules[target];
                     (
                         module.loc,
                         module
@@ -65,7 +70,7 @@ pub fn resolve_members(modules: &mut ModuleMap, queries: &[MemberLookup], report
 
                 if let Some(definition) = definition {
                     modules
-                        .get_mut(&source)
+                        .get_mut(source)
                         .expect("source module missing")
                         .nodes
                         .set(id, ResolvedValue::Reference(definition.sym));
@@ -84,8 +89,13 @@ pub fn resolve_members(modules: &mut ModuleMap, queries: &[MemberLookup], report
                     continue;
                 };
 
+                if let Some(diagnostic) = incomplete_target(modules, source, target, loc) {
+                    report.add_diagnostic(diagnostic);
+                    continue;
+                }
+
                 let (target_loc, definition) = {
-                    let module = &modules[&target];
+                    let module = &modules[target];
                     (
                         module.loc,
                         module
@@ -100,7 +110,7 @@ pub fn resolve_members(modules: &mut ModuleMap, queries: &[MemberLookup], report
 
                 if let Some(definition) = definition {
                     modules
-                        .get_mut(&source)
+                        .get_mut(source)
                         .expect("source module missing")
                         .nodes
                         .set(id, ResolvedType::Reference(definition.sym));
@@ -119,8 +129,13 @@ pub fn resolve_members(modules: &mut ModuleMap, queries: &[MemberLookup], report
                     continue;
                 };
 
+                if let Some(diagnostic) = incomplete_target(modules, source, target, loc) {
+                    report.add_diagnostic(diagnostic);
+                    continue;
+                }
+
                 let (target_loc, definition) = {
-                    let module = &modules[&target];
+                    let module = &modules[target];
                     (
                         module.loc,
                         module
@@ -135,7 +150,7 @@ pub fn resolve_members(modules: &mut ModuleMap, queries: &[MemberLookup], report
 
                 if let Some(definition) = definition {
                     modules
-                        .get_mut(&source)
+                        .get_mut(source)
                         .expect("source module missing")
                         .nodes
                         .set(id, ResolvedModuleType(definition.sym));
@@ -148,12 +163,37 @@ pub fn resolve_members(modules: &mut ModuleMap, queries: &[MemberLookup], report
 }
 
 fn resolved_target(
-    modules: &ModuleMap,
+    modules: &ModuleTable,
     source: ModuleSym,
     path: Id<node::ModulePath>,
 ) -> Option<ModuleSym> {
-    let ResolvedModule(target) = *modules.get(&source)?.nodes.get_opt(path)?;
+    let ResolvedModule(target) = *modules.get(source)?.nodes.get_opt(path)?;
     Some(target)
+}
+
+fn incomplete_target(
+    modules: &ModuleTable,
+    source: ModuleSym,
+    target: ModuleSym,
+    loc: Loc,
+) -> Option<Diagnostic> {
+    if source == target {
+        return None;
+    }
+
+    let module = &modules[target];
+
+    if module.members.outstanding_values().next().is_some()
+        || module.members.outstanding_modules().next().is_some()
+    {
+        Some(
+            Diagnostic::error(loc, "Module is incomplete")
+                .with_help("Only complete modules can be selected from outside.")
+                .with_trace([("In this module".to_owned(), module.loc)]),
+        )
+    } else {
+        None
+    }
 }
 
 fn missing_member(loc: Loc, target: Loc, kind: &str) -> Diagnostic {

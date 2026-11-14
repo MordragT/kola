@@ -4,24 +4,23 @@
 //! imports, and symbol bindings in the Kola language.
 
 pub mod db;
-pub mod def;
 pub mod discover;
-pub mod env;
 pub mod error;
-pub mod lookup;
-pub mod name;
-pub mod phase;
+pub mod index;
+pub mod metadata;
+pub mod module;
+pub mod order;
 pub mod print;
+pub mod refs;
 pub mod resolve;
 pub mod surface;
 pub mod symbol;
 
 mod compose;
-mod resolve_members;
 
 pub mod prelude {
     pub use crate::{
-        db::{Db, ModuleView},
+        db::{Db, Module},
         resolve::resolve,
     };
 }

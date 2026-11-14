@@ -97,8 +97,10 @@ pub fn type_check(
         let mut module_annotations = TypedNodes::new();
         let mut module_env = TypeEnv::new();
 
-        for &type_sym in view.type_order {
-            let (id, tree) = view.type_node(type_sym);
+        for entry in view.type_order() {
+            let type_sym = entry.sym;
+            let id = entry.id;
+            let tree = view.tree().expect("source module has no tree");
 
             let mut constraints = Constraints::new();
 
@@ -107,7 +109,7 @@ pub fn type_check(
                 tree,
                 &module_env,
                 &global_env,
-                &view.module.nodes,
+                &view.nodes(),
                 &db.entry_points,
                 &mut constraints,
                 str_interner,
@@ -142,8 +144,10 @@ pub fn type_check(
             break;
         }
 
-        for &value_sym in view.value_order {
-            let (id, tree) = view.value_node(value_sym);
+        for entry in view.value_order() {
+            let value_sym = entry.sym;
+            let id = entry.id;
+            let tree = view.tree().expect("source module has no tree");
 
             let mut constraints = Constraints::new();
 
@@ -152,7 +156,7 @@ pub fn type_check(
                 tree,
                 &module_env,
                 &global_env,
-                &view.module.nodes,
+                &view.nodes(),
                 &db.entry_points,
                 &mut constraints,
                 str_interner,
@@ -201,14 +205,14 @@ pub fn type_check(
         module_annotations.apply_mut(&mut subs);
         global_env.merge(module_env);
 
-        let resolution_decorator = ResolutionDecorator(&view.module.nodes);
+        let resolution_decorator = ResolutionDecorator(view.nodes());
         let type_decorator = TypeDecorator(&module_annotations);
         let decorators = Decorators::new()
             .with(&resolution_decorator)
             .with(&type_decorator);
 
-        let source_id = view.module.loc.path;
-        let tree = view.tree();
+        let source_id = view.loc().path;
+        let tree = view.tree().expect("source module has no tree");
 
         // TODO: tree.root_id() is wrong, need to find the correct root id for the module (should be the id of the module def)
         let tree_printer = TreePrinter::new(tree, &str_interner, decorators, false);
@@ -217,11 +221,11 @@ pub fn type_check(
             "{} SourceId {}, ModuleSym {}\n{}",
             "Typed Abstract Syntax Tree".bold().bright_white(),
             source_id,
-            view.sym,
+            view.sym(),
             tree_printer.render(&tree.root_id(), print_options, arena)
         );
 
-        type_annotations.insert(view.sym, module_annotations);
+        type_annotations.insert(view.sym(), module_annotations);
     }
 
     TypeCheckOutput {

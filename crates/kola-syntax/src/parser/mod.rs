@@ -36,6 +36,7 @@ pub fn parse<'t>(input: ParseInput<'t>, report: &mut Report) -> ParseOutput {
         tokens,
         builder,
         modules,
+        parents,
         root_module,
         recovered,
         ..
@@ -46,6 +47,9 @@ pub fn parse<'t>(input: ParseInput<'t>, report: &mut Report) -> ParseOutput {
             let mut source = SourceTrees::from_root(root_module, builder.finish(root));
             for (key, tree) in modules {
                 source.insert(key, tree);
+            }
+            for (child, parent) in parents {
+                source.set_parent(child, parent);
             }
             ParseOutput {
                 tokens,

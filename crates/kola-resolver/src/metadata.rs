@@ -94,8 +94,6 @@ pub struct NodeMap {
     #[relation]
     pub qualified_types: MaybeVec<node::QualifiedType, ResolvedType>,
     #[relation]
-    pub type_vars: MaybeVec<node::TypeVar, TypeSym>,
-    #[relation]
     pub type_var_binds: MaybeVec<node::TypeVarBind, TypeSym>,
     #[relation]
     pub value_binds: MaybeVec<node::ValueBind, ValueSym>,

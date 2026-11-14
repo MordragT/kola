@@ -1,7 +1,9 @@
 # Resolver Architecture (v1 module system)
 
-**Status:** implemented through Phase C, `resolve_members`, and `NameMap`
-removal; Phase D still has orders/`Db`/`DefMap` work.
+**Status:** Phase C, `resolve_members`, `NameMap`/`DefMap` removal, `refs/`
+consolidation, the Step 5 index/workspace/validation work, path aliases, and
+`super` are implemented; remaining work is printing and deeper semantic
+completeness.
 **Depends on:** `design/module_system_v1_spec.md` (normative semantics);
 the AST/grammar increment has landed.
 
@@ -27,19 +29,41 @@ Where the implementation is still transitional, it says so explicitly.
   - `discover/bodies.rs` — type schemes, module types, expressions.
 - Discovery owns its per-module output (`ModuleState`) and moves it between
   `Collector` and `BodyVisitor`; only genuinely global accumulators are borrowed.
-- `env::Module` became `ModuleBuilder`, a transient discovery/build row.
+- `env::Module`/`ModuleBuilder` is gone. `ModuleData` owns `loc`, `syntax`,
+  `members`, `nodes`, and `orders`; `ModuleTable` is the symbolic store.
+- Graphs and orders are generic:
+  - `NamespaceGraph<S, B>` records `S -> Id<B>` alongside the dependency graph;
+  - `NamespaceOrders<S, B>`/`ModuleOrders` yield `OrderEntry { sym, id }`;
+  - typer/lowerer consume order entries directly instead of `DefMap` node lookup.
+- Consumers use the borrowed `Module<'_>` handle; `ModuleView` is gone. `tree()`
+  returns `Option<&Tree>`, so composed modules cannot accidentally be treated as
+  syntax trees.
+- `resolve` is organized around a `Workspace` with a `ModuleIndex`, and the
+  structural checks are in place:
+  - entry point has no outstanding members;
+  - external selection requires a complete target;
+  - `using` requires a complete provider.
+- `phase.rs` is now `metadata.rs`; `Binding` lives in `surface.rs`.
 - Unqualified lookup collapse:
   - unqualified names resolve from local scopes, the module's member scope, or
     builtins;
   - anything else is an immediate discovery diagnostic;
   - `ValueLookup`/`TypeLookup`/`TypeAnnotLookup`/`ModuleTypeLookup`/
     `ModuleTypeAnnotLookup` are deleted;
-  - `Lookups` contains module-path and member-resolution queries;
+  - `ReferenceJobs` contains module-path and member-resolution queries;
   - value/type/module-type lookups are now only topological-order builders
     (`order_values`, `order_types`, `order_module_types`).
 - `elaborate/` is deleted. Supported module forms are imports, inline bodies,
-  qualified module paths, and `with`/`over`/`using`. Path aliases
-  (`module x = a::b`) and `super` are deferred.
+  path aliases, `super` paths, qualified module paths, and
+  `with`/`over`/`using`.
+- Path aliases are pure aliases: `module x = a::b` reuses the target
+  `ModuleSym`; discovery records an `AliasJob` and composition installs the
+  binding lazily. `super` is not a lexer keyword: it is an ordinary interned
+  module name that the resolver recognizes as a lexical-parent step. This lets
+  paths such as `a::super::x` mean “the parent of the module reached so far”.
+  Module bindings named `super` are rejected during collection. Structural
+  inline-body containment is not a module dependency edge, so a child may use
+  `super` without forming a false cycle.
 - Composition is implemented in `compose.rs`:
   - discovery allocates a `ModuleSym` and a `ComposeJob` for every merge
     expression, including nested ones;
@@ -52,8 +76,8 @@ Where the implementation is still transitional, it says so explicitly.
 - Qualified member resolution is implemented:
   - discovery records `MemberLookup` jobs for qualified values/types/module
     types;
-  - after `lookup_modules`, `resolve_members` reads the target `ModuleSym` and
-    looks the member up in the target's public `ModuleDefinitions`;
+  - `refs::resolve_refs` resolves module paths, then member selections, and
+    reads the target `ModuleSym` from the path metadata;
   - it writes `ResolvedValue`/`ResolvedType`/`ResolvedModuleType` and reports
     missing/private members;
   - the typer consumes those resolved symbols instead of module member tables
@@ -76,13 +100,11 @@ Where the implementation is still transitional, it says so explicitly.
 
 **Next**
 
-- Redesign `Db`/`ModuleView`, carry `(sym, id)` in orders, remove `DefMap`
-  (§3.8, Phase D).
 - Print from declaration sites and surface listings (§6).
-- Decide whether path aliases and `super` return.
 - Add type/module-type obligations when the parser exposes their abstract forms.
 - Replace the remaining `SideMap` metadata with `MaybeVec` where density
   warrants it, and remove the remaining unused imports / test warnings.
+- Continue cleanup of dead accessors/variants and the final doc pass.
 
 ## 1. Purpose and scope
 
@@ -161,10 +183,13 @@ The removed `elaborate/` did two things:
 1. it ran a fixed-point queue of `ElabJob`s to resolve path module aliases;
 2. it inserted `super` into each module's names.
 
-Both are gone. What remains is the subset that does not need deferred path jobs:
+Both mechanisms are gone, but both features are now handled without a separate
+elaboration pass:
 
 - `module m = { ... }` — inline body, its own tree/`ModuleSym`;
 - `module m = import file` — alias of the imported file's root `ModuleSym`;
+- `module x = a::b` — pure alias installed by compose, including `super` paths;
+- `super::x` — resolved through the lexical parent recorded in `SourceTrees`;
 - `m::x` — qualified reference via module-path resolution and consumer member
   lookup;
 - `module m : Sig` — an abstract module obligation (no symbol/body yet);
@@ -172,15 +197,12 @@ Both are gone. What remains is the subset that does not need deferred path jobs:
   own `ModuleSym` and `ModuleMembers`; operands may be paths, bodies, imports, or
   nested compositions.
 
-Unsupported for now, with explicit diagnostics:
-
-- `module x = a::b` — path alias (including `super::...` aliases).
-
 The fixed-point job machinery was only required by functors and by aliases whose
 targets might not exist yet. With functors gone, composition is a DAG over
-module symbols. Discovery records a `ComposeJob` per merge expression; compose
-resolves nested jobs recursively and reports cycles. Path aliases remain a
-separate deferred feature.
+module symbols. Discovery records a `ComposeJob` per merge expression and an
+`AliasJob` per path alias; compose resolves both recursively and reports cycles.
+Alias resolution is lazy so an alias can be used as a merge operand even when
+its target is a composed module.
 
 ### 3.3 Why `kola-subst` disappears from the resolver
 
@@ -224,17 +246,17 @@ discover/bodies.rs   BodyVisitor: type schemes, module types, expressions
 
 ```rust
 struct ModuleState {
-    module: ModuleBuilder,
-    value_graph: ValueGraph,
-    type_graph: TypeGraph,
-    module_type_graph: ModuleTypeGraph,
+    module: ModuleData,
+    value_graph: NamespaceGraph<ValueSym, ValueBind>,
+    type_graph: NamespaceGraph<TypeSym, TypeBind>,
+    module_type_graph: NamespaceGraph<ModuleTypeSym, ModuleTypeBind>,
     report: Report,
 }
 ```
 
 - `Collector` owns `ModuleState` and borrows only the global declarations it
-  needs (`DefMap`, entry points, module graph). It returns `ModuleState`.
-- `BodyVisitor` owns the `ModuleState`, borrows `Lookups`, and owns lexical
+  needs (entry points, module graph). It returns `ModuleState`.
+- `BodyVisitor` owns the `ModuleState`, borrows `ReferenceJobs`, and owns lexical
   `Bindings`/`Scopes`; it returns the state after visiting bodies.
 - `discover` inserts the returned graphs/module into the global maps and returns
   the report.
@@ -244,20 +266,22 @@ top-level names and symbols; `bodies` visits only type schemes, module types,
 and expressions, resolving same-module names from the already-complete member
 scope.
 
-`ModuleBuilder` is a transient build row:
+`ModuleData` owns the per-module result:
 
 ```rust
-pub struct ModuleBuilder {
+pub struct ModuleData {
     pub loc: Loc,
-    pub key: ModuleKey,
-    pub is_composed: bool,
-    pub nodes: NodeMap,
+    pub syntax: ModuleSyntax,
     pub members: ModuleMembers,
+    pub nodes: NodeMap,
+    pub orders: ModuleOrders,
 }
 ```
 
-Public names live in `members.public`; private names live in `members.private`.
-`NameMap` no longer exists.
+`ModuleSyntax` distinguishes `Source { source, key, parent }` from `Composed`;
+composed modules have no tree. The lexical parent is the target of `super`
+paths. Public names live in `members.public`; private names live in
+`members.private`. `NameMap` no longer exists.
 
 ### 3.5 Data model
 
@@ -399,29 +423,39 @@ available for later path lookup.
 
 ### 3.7 Module paths and member resolution
 
-Qualified references have two steps. They are currently split across stages, and
-that split is transitional.
+Qualified references have two steps, both under `refs/`:
 
 **Step 1: module path** (`M::x` → `M`).
 
-- Discovery records `ModuleLookup { path, id: Id<ModulePath>, source, loc }` for
-  qualified references in bodies.
-- Compose resolves module-expression operand paths itself and populates composed
-  module names first.
-- `lookup_modules` then walks body paths through module names, checks module
-  visibility, adds a module dependency, and writes `ResolvedModule` on the
-  `ModulePath` node.
-- `ModuleLookup` remains as the deferred body-reference pass. It is not an
-  obligation; it is a reference. Path aliases (`module x = a::b`) are still
-  unsupported.
+- Discovery records `ModuleLookup { path: ModulePath, id: Id<ModulePath>, source, loc }`
+  for qualified references in bodies.
+- A `ModulePath` is an ordinary sequence of module names. The resolver interns
+  `super` once and treats that name as a lexical-parent step wherever it
+  appears in the path. Lexical parents come from `SourceTrees.parents` and are
+  copied onto each source module's `ModuleSyntax`.
+- `refs::resolve_path` walks each name: `super` moves to the lexical parent of
+  the module reached so far (rejecting a missing or incomplete parent), and any
+  other name is resolved with `refs::resolve_segment`, which handles lookup and
+  private visibility.
+- Compose resolves module-expression operand paths through the same path logic,
+  with an alias-aware name lookup layered on top.
+- `refs::resolve_module_paths` walks body paths, adds module dependencies (but
+  not a self-edge when a path such as `a::super::x` returns to the source
+  module), and writes `ResolvedModule` on the `ModulePath` node.
+- `ModuleLookup` is a deferred reference, not an obligation. Path aliases
+  (`module x = a::b`) are implemented as pure aliases; discovery records an
+  `AliasJob`, composition resolves it on demand, and the target `ModuleSym` is
+  installed as the alias binding. This makes aliases usable in merge operands
+  and allows paths through composed targets.
 
 **Step 2: member** (`x` in the target module).
 
-- `resolve_members` runs after `lookup_modules` and resolves each recorded
+- `refs::resolve_members` runs after path resolution and resolves each recorded
   `MemberLookup` against the target's public `ModuleDefinitions`:
   - values → `ResolvedValue::Reference`;
   - types → `ResolvedType::Reference`;
   - module types → `ResolvedModuleType`.
+- `refs::resolve_refs` owns the path-then-member ordering.
 - Missing or private members are reported by the resolver; the typer no longer
   looks them up in module member tables.
 - The lowerer still emits module-record access from the resolved module symbol;
@@ -441,21 +475,24 @@ Visibility caveat:
 
 Current:
 
-- `ModuleBuilder` — transient per-module build row owned by discovery;
-- `ModuleView` — convenience bundle of `module`, `tree_map`, `members`, `defs`,
-  and orders;
-- `Db` — holds `tree_map`, `files`, `modules`, `defs`, graphs, orders,
-  entry points.
+- `ModuleIndex` — owns `tree_map`, `files`, `module_of`, and the root;
+- `Workspace` — owns the module table, graphs, jobs, references, entry points,
+  module graph, module order, and source manager during resolution;
+- `ModuleData` — per-module record: `loc`, `syntax`, `members`, `nodes`,
+  `orders`;
+- `ModuleTable` — symbolic module store keyed by `ModuleSym`;
+- `Module<'_>` — borrowed handle returned by `Db::module`;
+- `Db` — finalized `tree_map`, `files`, `modules`, module graph/order, and entry
+  points.
 
 Target:
 
-- `ModuleView` should disappear. Consumers take `&Db` + `ModuleSym` and query
-  per-module columns.
-- `Db` should become the relation-storage context: per-module `nodes`, `members`,
-  orders, and identity/tree mapping as columns.
-- `ModuleBuilder` is not a long-lived abstraction; after discovery, its data is
-  decomposed into `Db` columns. Its member scope replaces the deleted
-  `NameMap`.
+- `DefMap` is removed; declaration sites and `OrderEntry` provide the node ids
+  and locations.
+- Consolidate the remaining reference passes under `refs/`; then `ModuleData` is
+  the only per-module store.
+- `ModuleSyntax` already distinguishes source-tree and composed modules; extend
+  it with an abstract module form when §8.2 is implemented.
 - `ModuleSym` ids come from a shared generator across namespaces, so they are
   sparse globally. A dense `SideVec<ModuleSym, _>` would be mostly holes; use a
   sparse `SideMap` or give namespaces their own dense id spaces before choosing
@@ -549,7 +586,7 @@ map.
   `members.public.definitions` per namespace and print key + origin/site.
 - Nested inline body expansion remains a separate composite-address feature.
 
-`ModuleView` should expose a declaration site and the tree its syntax lives in;
+`Module` should expose a declaration site and the tree its syntax lives in;
 there is no invented `ModuleSource`.
 
 ## 7. Phases
@@ -585,31 +622,49 @@ Composition is implemented in `compose.rs`:
 ```text
 import(file)        -> files[file]
 body(ModuleRef)     -> module_of[(source_id, key)]
-path(a::b)          -> resolve through module names, visibility-checked
+path(a::b, super)   -> resolve through module names, visibility-checked
+alias(name, path)   -> install the resolved target symbol
 merge(lhs, op, rhs) -> compose_{with,over,using}
 ```
 
 - Discovery allocates a `ModuleSym`/`ModuleMembers` and a `ComposeJob` for each
   merge expression, including nested merges.
+- Discovery records an `AliasJob` for each path module binding. There is no
+  alias module row: `module x = a::b` is a pure alias to the target
+  `ModuleSym`.
 - Compose resolves operands recursively, so a composed module can be an operand
   and paths can traverse composed modules.
+- Alias resolution is lazy: a merge operand can name a pending alias; compose
+  resolves it, installs the definition, and records the dependency.
 - `with` reports conflicting definitions at the composition site; `over` keeps
   the left definition; `using` supplies outstanding members from the right and
   leaves the provider's other fields behind.
 - `using` copies the provider's `Definition`, preserving `origin` for
   idempotence.
 - Composed module members are read directly from the composed public scope.
-- Path aliases and `super` remain unsupported.
+- `super` uses the lexical parent recorded on source modules; selecting from an
+  incomplete parent is rejected. It is recognized by interned name rather than
+  by the lexer, so it works anywhere in a path where a lexical parent exists.
+  Inline-body containment is not added as a module dependency edge, so parent
+  and child can be ordered without a false cycle.
 
-### Phase D — orders, `Db`, `DefMap` removal
+### Phase D — data model, `DefMap`, and reference passes
 
-- Qualified member resolution is implemented (`resolve_members`).
+- Qualified member resolution is implemented (`refs::resolve_members`).
 - `NameMap` is removed; public/private `ModuleMembers` are the module scope.
-- Orders become `Vec<(Sym, Id<Bind>)>` so consumers iterate `(id, tree)`.
-- `Db` carries `SourceTrees`, `module_of`, per-module `nodes`/`members`, graphs
-  and orders, entry points.
-- Delete `DefMap`.
-- `ModuleView` disappears; consumers query `Db` + `ModuleSym`.
+- Orders carry `(sym, id)`; `NamespaceGraph`/`NamespaceOrders` and
+  `OrderEntry` replace the duplicated order functions.
+- `ModuleData`/`ModuleSyntax`/`ModuleTable` replace `ModuleBuilder`/`ModuleMap`;
+  `Module<'_>` replaces `ModuleView`.
+- `DefMap` is removed; derive node ids from `Definition.site`/`Obligation.site`
+  and order entries.
+- Module path and member jobs are consolidated under `refs/`; `refs::resolve_segment`
+  is shared by composition and body path resolution.
+- `ModuleIndex`/`Workspace` organize resolution and `Workspace::finish` keeps
+  partial results coherent.
+- Entry-point completeness, external-selection completeness, and `using`
+  provider completeness are checked.
+- `phase.rs` was renamed to `metadata.rs`; `Binding` moved into `surface.rs`.
 - Dense `MaybeVec`/`SideMap` columns as appropriate; module syms are sparse.
 
 ### Phase E — cleanup and consumers
@@ -617,7 +672,7 @@ merge(lhs, op, rhs) -> compose_{with,over,using}
 - Printing from declaration sites and surface listings.
 - LS source ownership (`Source = ariadne::Source<&'static str>` currently forces
   leaking document text), shared interner/source manager.
-- Remove remaining dead imports and test warnings.
+- Remaining cleanup: dead accessors/variants, unused imports, and test warnings.
 
 ## 8. Consumer contract
 
@@ -625,27 +680,27 @@ Current typer/lowerer use:
 
 ```text
 db.all_modules()      db.entry_points
-view.sym              view.module       view.members
-view.tree_map         view.value_order  view.type_order
-view.value_node(sym)  view.type_node(sym)
-view.module.nodes
+module.sym()          module.loc()        module.members()
+module.nodes()        module.tree()       module.value_order()
+module.type_order()   module.module_type_order()
 ```
 
-Qualified members now arrive as `ResolvedValue`/`ResolvedType`; the typer no
-longer reads `view.defs` or `db.modules` for them.
+`Module::tree()` returns `Option<&Tree>`; composed modules are skipped or
+handled through their declaration/surface rather than treated as source trees.
+Qualified members arrive as `ResolvedValue`/`ResolvedType`; the typer no longer
+reads a module name table or `DefMap` for them.
 
 Mapping to the target:
 
 | today | target |
 | --- | --- |
-| `view.tree_map` | `view.tree()` / declaration site |
-| `view.defs[sym]` | `Definition.site` → `tree.get_span(id)` |
-| `view.value_node(sym)` | orders carry `(sym, id)` |
-| `view.type_node(sym)` | same |
-| `view.members` | typed `ModuleMembers` |
-| `view.module.nodes` | survives: local binder symbols |
-| qualified member lookup via `names` | `resolve_members` writes `Resolved*` |
-| `ModuleView` | `Db` + `ModuleSym` queries |
+| `module.tree()` | `Option<&Tree>` from `ModuleSyntax` |
+| `declaration` | `Definition.site` / `Obligation.site` / `DeclarationSite` |
+| `module.value_order()` | `OrderEntry { sym, id }` |
+| `module.members()` | typed `ModuleMembers` |
+| `module.nodes()` | survives: local binder symbols |
+| qualified member lookup | `resolve_members` writes `Resolved*` |
+| `ModuleView` | borrowed `Module` handle |
 
 Local value symbols remain: the lowerer uses them as IR identity.
 
@@ -695,12 +750,20 @@ Done:
       resolved symbols.
 - [x] Remove `NameMap`; public/private `ModuleMembers` are the module scope.
 - [x] Give obligations their own symbols and source sites.
+- [x] Add `OrderEntry`/`NamespaceGraph`/`NamespaceOrders`; orders carry
+      `(sym, id)`.
+- [x] Replace `ModuleBuilder`/`ModuleMap` with `ModuleData`/`ModuleTable`;
+      consumers use the `Module` handle and `ModuleView` is gone.
+- [x] Remove `DefMap`; use declaration sites and order entries.
+- [x] Consolidate path/member jobs and shared path resolution under `refs/`.
+- [x] Add `ModuleIndex`/`Workspace`, coherent partial results, and the
+      entry/selection/provider completeness checks.
+- [x] Rename `phase.rs` to `metadata.rs`; move `Binding` into `surface.rs`.
 
 Next:
 
-- [ ] Decide path aliases/`super` return.
-- [ ] Orders carry `(sym, id)`; delete `DefMap`.
-- [ ] `Db` relation storage; remove `ModuleView`.
+- [x] Path aliases and `super` are implemented; `super` is resolved by interned
+      name and module bindings named `super` are rejected.
 - [ ] Printing from declaration sites / surface listings.
 - [ ] Add type/module-type obligations when their syntax lands.
 - [ ] LS source ownership and shared interner.
@@ -729,8 +792,8 @@ Next:
 
 1. Where module-type conformance lives: resolver structural shape vs typer
    value/type equality.
-2. Path aliases/`super` return in compose or later; `super` needs an
-   acyclicity/parent rule.
+2. Relaxing `super` from "complete parent" to a dependency-closed subset of an
+   open parent (the v1 rule is conservative).
 3. Inferred vs declared obligations.
 4. Incremental resolution and LS invalidation.
 5. Partial results after each error class.
@@ -751,8 +814,8 @@ Next:
   surfaces, run once in topological order.
 - **Resolve** resolves qualified members against final `ModuleMembers`; the typer
   consumes resolved symbols from the module scopes.
-- **Identity and output** will no longer need `DefMap`: `Definition.site` and
-  `Obligation.site` carry the source site, and orders will carry `(sym, id)`.
+- **Identity and output** no longer need `DefMap`: `Definition.site` and
+  `Obligation.site` carry the source site, and orders carry `(sym, id)`.
 - **Relational metadata** is `MaybeVec`-backed and derive-driven; queries read,
   the visitor writes.
 - **Printing** renders source modules from their trees; composed module

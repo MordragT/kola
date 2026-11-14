@@ -657,21 +657,26 @@ impl ActualSet for Id<node::RecordPat> {
         };
 
         // Process fields in reverse order to build the row set correctly
-        let row_set = fields.get(tree).iter().copied().rev().fold(tail, |accu, field| {
-            let node::RecordFieldPat { field, pat } = field.get(tree);
-            let label = Label(field.get(tree).0);
-            let set = pat
-                .map(|pat| pat.actual_set(tree))
-                .unwrap_or(CoverSet::Universal);
+        let row_set = fields
+            .get(tree)
+            .iter()
+            .copied()
+            .rev()
+            .fold(tail, |accu, field| {
+                let node::RecordFieldPat { field, pat } = field.get(tree);
+                let label = Label(field.get(tree).0);
+                let set = pat
+                    .map(|pat| pat.actual_set(tree))
+                    .unwrap_or(CoverSet::Universal);
 
-            RowSet::Extension {
-                head: LabelledSet {
-                    label,
-                    set: Box::new(set),
-                },
-                tail: Box::new(accu),
-            }
-        });
+                RowSet::Extension {
+                    head: LabelledSet {
+                        label,
+                        set: Box::new(set),
+                    },
+                    tail: Box::new(accu),
+                }
+            });
 
         CoverSet::Record(row_set)
     }
@@ -681,21 +686,26 @@ impl ActualSet for Id<node::VariantPat> {
     fn actual_set(&self, tree: &Tree) -> CoverSet {
         let tags = self.get(tree).0;
 
-        let row_set = tags.get(tree).iter().copied().rev().fold(RowSet::Empty, |accu, tag| {
-            let node::VariantTagPat { tag, pat } = tag.get(tree);
-            let label = Label(tag.get(tree).0);
-            let set = pat
-                .map(|pat| pat.actual_set(tree))
-                .unwrap_or(CoverSet::Atom(Atom::Unit.into()));
+        let row_set = tags
+            .get(tree)
+            .iter()
+            .copied()
+            .rev()
+            .fold(RowSet::Empty, |accu, tag| {
+                let node::VariantTagPat { tag, pat } = tag.get(tree);
+                let label = Label(tag.get(tree).0);
+                let set = pat
+                    .map(|pat| pat.actual_set(tree))
+                    .unwrap_or(CoverSet::Atom(Atom::Unit.into()));
 
-            RowSet::Extension {
-                head: LabelledSet {
-                    label,
-                    set: Box::new(set),
-                },
-                tail: Box::new(accu),
-            }
-        });
+                RowSet::Extension {
+                    head: LabelledSet {
+                        label,
+                        set: Box::new(set),
+                    },
+                    tail: Box::new(accu),
+                }
+            });
 
         CoverSet::Variant(row_set)
     }
@@ -724,7 +734,12 @@ pub struct ExhaustChecker<'a> {
 }
 
 impl<'a> ExhaustChecker<'a> {
-    pub fn new(case_id: Id<node::CaseExpr>, tree: &'a Tree, types: &'a TypedNodes, loc: Loc) -> Self {
+    pub fn new(
+        case_id: Id<node::CaseExpr>,
+        tree: &'a Tree,
+        types: &'a TypedNodes,
+        loc: Loc,
+    ) -> Self {
         Self {
             case_id,
             tree,
@@ -738,7 +753,9 @@ impl<'a> ExhaustChecker<'a> {
         let source_type = self.types.get_unchecked(*source);
 
         let actual_set = branches
-            .get(self.tree).iter().copied()
+            .get(self.tree)
+            .iter()
+            .copied()
             .map(|branch_id| {
                 let branch = branch_id.get(self.tree);
                 branch.pat.actual_set(self.tree)

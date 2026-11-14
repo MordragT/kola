@@ -3,26 +3,15 @@ use enum_as_inner::EnumAsInner;
 use indexmap::IndexMap;
 use kola_collections::DependencyGraph;
 use kola_span::SourceId;
-use kola_tree::node::{
-    ModuleNamespace, ModuleTypeNamespace, NamespaceKind, TypeNamespace, ValueNamespace,
-};
+use kola_tree::node::{ModuleNamespace, ModuleTypeNamespace, TypeNamespace, ValueNamespace};
 use std::{
-    collections::HashMap,
     fmt,
     marker::PhantomData,
     num::NonZeroU32,
     sync::atomic::{AtomicU32, Ordering},
 };
 
-pub type ModuleTypeGraph = DependencyGraph<ModuleTypeSym>;
 pub type ModuleGraph = DependencyGraph<ModuleSym>;
-pub type TypeGraph = DependencyGraph<TypeSym>;
-pub type ValueGraph = DependencyGraph<ValueSym>;
-
-pub type ModuleTypeOrders = IndexMap<ModuleSym, Vec<ModuleTypeSym>>;
-pub type TypeOrders = IndexMap<ModuleSym, Vec<TypeSym>>;
-pub type ValueOrders = IndexMap<ModuleSym, Vec<ValueSym>>;
-pub type ModuleOrder = Vec<ModuleSym>;
 
 pub type FileMap = IndexMap<SourceId, ModuleSym>;
 
@@ -138,30 +127,6 @@ pub enum AnySym {
     Value(ValueSym),
 }
 
-impl AnySym {
-    pub const fn id(&self) -> u32 {
-        match self {
-            Self::ModuleType(symbol) => symbol.id(),
-            Self::Module(symbol) => symbol.id(),
-            Self::Type(symbol) => symbol.id(),
-            Self::Value(symbol) => symbol.id(),
-        }
-    }
-
-    pub const fn as_usize(&self) -> usize {
-        self.id() as usize
-    }
-
-    pub const fn kind(&self) -> NamespaceKind {
-        match self {
-            Self::ModuleType(_) => NamespaceKind::ModuleType,
-            Self::Module(_) => NamespaceKind::Module,
-            Self::Type(_) => NamespaceKind::Type,
-            Self::Value(_) => NamespaceKind::Value,
-        }
-    }
-}
-
 impl fmt::Display for AnySym {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -172,5 +137,3 @@ impl fmt::Display for AnySym {
         }
     }
 }
-
-pub type Substitution = HashMap<AnySym, AnySym>;

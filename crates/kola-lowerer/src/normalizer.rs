@@ -2,7 +2,7 @@ use std::ops::ControlFlow;
 
 use kola_ir::prelude::{Id as InstrId, instr as ir, *};
 use kola_resolver::{
-    phase::{NodeMap, ResolvedModule, ResolvedType, ResolvedValue},
+    metadata::{NodeMap, ResolvedModule, ResolvedType, ResolvedValue},
     symbol::{Sym, ValueSym},
 };
 use kola_tree::{
@@ -1327,7 +1327,7 @@ mod tests {
     };
     use kola_machine::machine::{Ctx, Machine};
     use kola_resolver::{
-        phase::{NodeMap, ResolvedValue},
+        metadata::{NodeMap, ResolvedValue},
         symbol::ValueSym,
     };
     use kola_runtime::{heap::Heap, value::Value};

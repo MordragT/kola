@@ -1,19 +1,20 @@
-use std::collections::HashMap;
-
-use indexmap::IndexMap;
 use kola_interner::StrInterner;
 use kola_span::{Loc, Report, SourceId};
-use kola_tree::prelude::*;
+use kola_tree::{
+    node::{ModuleTypeBind, TypeBind, ValueBind},
+    prelude::*,
+};
 
 mod bodies;
 mod collect;
 
 use crate::{
-    compose::ComposeJob,
-    def::DefMap,
-    env::{ModuleBuilder, ModuleMap},
-    lookup::Lookups,
-    symbol::{FileMap, ModuleGraph, ModuleSym, ModuleTypeGraph, TypeGraph, ValueGraph, ValueSym},
+    compose::{AliasJob, ComposeJob},
+    index::ModuleIndex,
+    module::{ModuleData, ModuleTable},
+    order::{NamespaceGraph, NamespaceGraphs},
+    refs::ReferenceJobs,
+    symbol::{ModuleGraph, ModuleSym, ModuleTypeSym, TypeSym, ValueSym},
 };
 
 use bodies::BodyVisitor;
@@ -23,6 +24,7 @@ use collect::Collector;
 pub struct DiscoverOutput {
     pub report: Report,
     pub compose_jobs: Vec<ComposeJob>,
+    pub aliases: Vec<AliasJob>,
 }
 
 /// Immutable input shared by both discovery stages.
@@ -32,8 +34,7 @@ pub(super) struct Inputs<'a> {
     pub key: ModuleKey,
     pub loc: Loc,
     pub tree: &'a Tree,
-    pub files: &'a FileMap,
-    pub module_of: &'a HashMap<(SourceId, ModuleKey), ModuleSym>,
+    pub index: &'a ModuleIndex,
     pub interner: &'a StrInterner,
 }
 
@@ -49,24 +50,26 @@ impl Inputs<'_> {
 
 /// Per-module state that is built by collection and consumed by body traversal.
 pub(super) struct ModuleState {
-    pub module: ModuleBuilder,
-    pub composed: Vec<(ModuleSym, ModuleBuilder)>,
+    pub module: ModuleData,
+    pub composed: Vec<(ModuleSym, ModuleData)>,
     pub compose_jobs: Vec<ComposeJob>,
-    pub value_graph: ValueGraph,
-    pub type_graph: TypeGraph,
-    pub module_type_graph: ModuleTypeGraph,
+    pub aliases: Vec<AliasJob>,
+    pub value_graph: NamespaceGraph<ValueSym, ValueBind>,
+    pub type_graph: NamespaceGraph<TypeSym, TypeBind>,
+    pub module_type_graph: NamespaceGraph<ModuleTypeSym, ModuleTypeBind>,
     pub report: Report,
 }
 
 impl ModuleState {
-    pub fn new(loc: Loc, key: ModuleKey) -> Self {
+    pub fn new(loc: Loc, source: SourceId, key: ModuleKey, parent: Option<ModuleSym>) -> Self {
         Self {
-            module: ModuleBuilder::new(loc, key),
+            module: ModuleData::source(loc, source, key, parent),
             composed: Vec::new(),
             compose_jobs: Vec::new(),
-            value_graph: ValueGraph::new(),
-            type_graph: TypeGraph::new(),
-            module_type_graph: ModuleTypeGraph::new(),
+            aliases: Vec::new(),
+            value_graph: NamespaceGraph::new(),
+            type_graph: NamespaceGraph::new(),
+            module_type_graph: NamespaceGraph::new(),
             report: Report::new(),
         }
     }
@@ -76,19 +79,17 @@ pub fn discover(
     sym: ModuleSym,
     source: SourceId,
     key: ModuleKey,
-    tree: &Tree,
-    files: &FileMap,
-    module_of: &HashMap<(SourceId, ModuleKey), ModuleSym>,
+    index: &ModuleIndex,
     interner: &StrInterner,
-    modules: &mut ModuleMap,
+    modules: &mut ModuleTable,
     entry_points: &mut Vec<ValueSym>,
-    defs: &mut DefMap,
-    value_graph_map: &mut IndexMap<ModuleSym, ValueGraph>,
-    type_graph_map: &mut IndexMap<ModuleSym, TypeGraph>,
-    module_type_graph_map: &mut IndexMap<ModuleSym, ModuleTypeGraph>,
+    value_graphs: &mut NamespaceGraphs<ValueSym, ValueBind>,
+    type_graphs: &mut NamespaceGraphs<TypeSym, TypeBind>,
+    module_type_graphs: &mut NamespaceGraphs<ModuleTypeSym, ModuleTypeBind>,
     module_graph: &mut ModuleGraph,
-    lookups: &mut Lookups,
+    references: &mut ReferenceJobs,
 ) -> DiscoverOutput {
+    let tree = index.tree(source, key);
     let loc = *tree.get_span(tree.root_id());
     module_graph.add_node(sym);
 
@@ -98,15 +99,14 @@ pub fn discover(
         key,
         loc,
         tree,
-        files,
-        module_of,
+        index,
         interner,
     };
 
-    let collector = Collector::new(&inputs, defs, entry_points, module_graph);
+    let collector = Collector::new(&inputs, entry_points, module_graph);
     let state = collector.collect();
 
-    let mut bodies = BodyVisitor::new(&inputs, state, lookups);
+    let mut bodies = BodyVisitor::new(&inputs, state, references);
     bodies.visit_bodies();
 
     let mut state = bodies.into_state();
@@ -119,6 +119,7 @@ pub fn discover(
     let ModuleState {
         module,
         compose_jobs,
+        aliases,
         value_graph,
         type_graph,
         module_type_graph,
@@ -126,13 +127,14 @@ pub fn discover(
         ..
     } = state;
 
-    value_graph_map.insert(sym, value_graph);
-    type_graph_map.insert(sym, type_graph);
-    module_type_graph_map.insert(sym, module_type_graph);
+    value_graphs.insert(sym, value_graph);
+    type_graphs.insert(sym, type_graph);
+    module_type_graphs.insert(sym, module_type_graph);
     modules.insert(sym, module);
 
     DiscoverOutput {
         report,
         compose_jobs,
+        aliases,
     }
 }

@@ -59,7 +59,11 @@ impl<'a> Visitor<Loc> for PatternTyper<'a> {
     /// ∆;Γ ⊢ _ ⇒ α ⊣ Γ
     /// ```
     /// Wildcard matches any type without binding variables.
-    fn visit_any_pat(&mut self, _id: Id<node::AnyPat>, _tree: &Tree) -> ControlFlow<Self::BreakValue> {
+    fn visit_any_pat(
+        &mut self,
+        _id: Id<node::AnyPat>,
+        _tree: &Tree,
+    ) -> ControlFlow<Self::BreakValue> {
         // Wildcard pattern matches any type - no constraints needed
         // The source type can be anything, and we don't bind any variables
         // This implements the rule: ∆;Γ ⊢ _ ⇒ α ⊣ Γ (where α is the source type)
@@ -103,7 +107,11 @@ impl<'a> Visitor<Loc> for PatternTyper<'a> {
     /// ∆;Γ ⊢ x ⇒ α ⊣ Γ[x : α]
     /// ```
     /// Bind pattern matches any type and binds the variable to that type.
-    fn visit_bind_pat(&mut self, id: Id<node::BindPat>, tree: &Tree) -> ControlFlow<Self::BreakValue> {
+    fn visit_bind_pat(
+        &mut self,
+        id: Id<node::BindPat>,
+        tree: &Tree,
+    ) -> ControlFlow<Self::BreakValue> {
         // Get the variable name from the bind pattern
         let var_name = id.get(tree).0.get(tree).0;
 
@@ -130,7 +138,11 @@ impl<'a> Visitor<Loc> for PatternTyper<'a> {
     /// -----------------------
     /// ∆;Γ ⊢ [p₁, p₂, ..., pₙ, ...x] ⇒ List τ ⊣ Γₙ[x : List τ]
     /// ```
-    fn visit_list_pat(&mut self, id: Id<node::ListPat>, tree: &Tree) -> ControlFlow<Self::BreakValue> {
+    fn visit_list_pat(
+        &mut self,
+        id: Id<node::ListPat>,
+        tree: &Tree,
+    ) -> ControlFlow<Self::BreakValue> {
         // Get the list elements from the pattern
         let elements = id.get(tree).0;
 
@@ -300,7 +312,8 @@ mod tests {
         let expr2 = builder.alloc_located((node::LiteralExpr::Bool(false), test_loc()));
         let branch2 = node::CaseBranch::new_in(pat2, expr2, test_loc(), &mut builder);
 
-        let case_expr = node::CaseExpr::new_in(source, vec![branch1, branch2], test_loc(), &mut builder);
+        let case_expr =
+            node::CaseExpr::new_in(source, vec![branch1, branch2], test_loc(), &mut builder);
 
         let types = run_typer(builder, case_expr).unwrap();
 
@@ -313,7 +326,8 @@ mod tests {
         let mut builder = Tree::new();
 
         // case "hello" of 42 => true, _ => false (should fail: string vs number)
-        let source = builder.alloc_located((node::LiteralExpr::Str(interner.intern("hello")), test_loc()));
+        let source =
+            builder.alloc_located((node::LiteralExpr::Str(interner.intern("hello")), test_loc()));
 
         let pat1 = builder.alloc_located((node::LiteralPat::Num(42.0), test_loc()));
         let expr1 = builder.alloc_located((node::LiteralExpr::Bool(true), test_loc()));
@@ -340,7 +354,10 @@ mod tests {
         // case 42 of _ => "anything"
         let source = builder.alloc_located((node::LiteralExpr::Num(42.0), test_loc()));
         let pat = builder.alloc_located((node::AnyPat, test_loc()));
-        let expr = builder.alloc_located((node::LiteralExpr::Str(interner.intern("anything")), test_loc()));
+        let expr = builder.alloc_located((
+            node::LiteralExpr::Str(interner.intern("anything")),
+            test_loc(),
+        ));
         let branch = node::CaseBranch::new_in(pat, expr, test_loc(), &mut builder);
 
         let case_expr = node::CaseExpr::new_in(source, vec![branch], test_loc(), &mut builder);
@@ -379,14 +396,19 @@ mod tests {
         let source = node::ListExpr::empty_in(test_loc(), &mut builder);
 
         let pat1 = builder.alloc_located((node::ListPat(SliceId::empty()), test_loc()));
-        let expr1 = builder.alloc_located((node::LiteralExpr::Str(interner.intern("empty")), test_loc()));
+        let expr1 =
+            builder.alloc_located((node::LiteralExpr::Str(interner.intern("empty")), test_loc()));
         let branch1 = node::CaseBranch::new_in(pat1, expr1, test_loc(), &mut builder);
 
         let pat2 = builder.alloc_located((node::AnyPat, test_loc()));
-        let expr2 = builder.alloc_located((node::LiteralExpr::Str(interner.intern("not empty")), test_loc()));
+        let expr2 = builder.alloc_located((
+            node::LiteralExpr::Str(interner.intern("not empty")),
+            test_loc(),
+        ));
         let branch2 = node::CaseBranch::new_in(pat2, expr2, test_loc(), &mut builder);
 
-        let case_expr = node::CaseExpr::new_in(source, vec![branch1, branch2], test_loc(), &mut builder);
+        let case_expr =
+            node::CaseExpr::new_in(source, vec![branch1, branch2], test_loc(), &mut builder);
 
         let types = run_typer(builder, case_expr).unwrap();
 
@@ -485,7 +507,8 @@ mod tests {
             pat: None,
         };
 
-        let record_pat = node::RecordPat::new_in([pat_field_x, pat_field_y], false, test_loc(), &mut builder);
+        let record_pat =
+            node::RecordPat::new_in([pat_field_x, pat_field_y], false, test_loc(), &mut builder);
 
         let expr = node::QualifiedExpr::new_in(None, x_field, None, test_loc(), &mut builder);
         let branch = node::CaseBranch::new_in(record_pat, expr, test_loc(), &mut builder);
@@ -509,12 +532,14 @@ mod tests {
 
         let val_x = builder.alloc_located((node::LiteralExpr::Num(10.0), test_loc()));
         let val_y = builder.alloc_located((node::LiteralExpr::Num(20.0), test_loc()));
-        let val_z = builder.alloc_located((node::LiteralExpr::Str(interner.intern("hello")), test_loc()));
+        let val_z =
+            builder.alloc_located((node::LiteralExpr::Str(interner.intern("hello")), test_loc()));
 
         let field_x = node::RecordField::new_in(x_field, None, val_x, test_loc(), &mut builder);
         let field_y = node::RecordField::new_in(y_field, None, val_y, test_loc(), &mut builder);
         let field_z = node::RecordField::new_in(z_field, None, val_z, test_loc(), &mut builder);
-        let source = node::RecordExpr::new_in(vec![field_x, field_y, field_z], test_loc(), &mut builder);
+        let source =
+            node::RecordExpr::new_in(vec![field_x, field_y, field_z], test_loc(), &mut builder);
 
         // Pattern: {x, y, ...} (polymorphic - allows extra fields)
         let pat_field_x = node::RecordFieldPat {
@@ -529,7 +554,9 @@ mod tests {
         let record_pat = node::RecordPat::new_in(
             [pat_field_x, pat_field_y],
             true, // polymorphic
-            test_loc(), &mut builder);
+            test_loc(),
+            &mut builder,
+        );
 
         let expr = node::QualifiedExpr::new_in(None, x_field, None, test_loc(), &mut builder);
         let branch = node::CaseBranch::new_in(record_pat, expr, test_loc(), &mut builder);
@@ -557,10 +584,12 @@ mod tests {
         let branch1 = node::CaseBranch::new_in(pat1, expr1, test_loc(), &mut builder);
 
         let pat2 = builder.alloc_located((node::AnyPat, test_loc()));
-        let expr2 = builder.alloc_located((node::LiteralExpr::Str(interner.intern("hello")), test_loc()));
+        let expr2 =
+            builder.alloc_located((node::LiteralExpr::Str(interner.intern("hello")), test_loc()));
         let branch2 = node::CaseBranch::new_in(pat2, expr2, test_loc(), &mut builder);
 
-        let case_expr = node::CaseExpr::new_in(source, vec![branch1, branch2], test_loc(), &mut builder);
+        let case_expr =
+            node::CaseExpr::new_in(source, vec![branch1, branch2], test_loc(), &mut builder);
 
         let (errors, _) = run_typer(builder, case_expr).unwrap_err();
 

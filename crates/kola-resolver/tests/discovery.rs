@@ -4,8 +4,9 @@ use camino::Utf8PathBuf;
 use kola_interner::StrInterner;
 use kola_print::{PrintOptions, bumpalo::Bump};
 use kola_relations::TotalRelation;
-use kola_resolver::phase::ResolvedValue;
+use kola_resolver::metadata::ResolvedValue;
 use kola_resolver::prelude::resolve;
+use kola_resolver::symbol::ValueSym;
 use kola_span::{Report, SourceManager, io::MockFileSystem};
 use kola_syntax::lexer::try_tokenize;
 use kola_syntax::parser::{ParseInput, parse};
@@ -69,7 +70,7 @@ fn same_module_forward_reference_resolves() {
     for name in ["a", "b", "main"] {
         let key = ValueName::new(interner.intern(name));
         assert!(
-            root.members
+            root.members()
                 .public
                 .definitions
                 .values
@@ -77,6 +78,28 @@ fn same_module_forward_reference_resolves() {
                 .is_some(),
             "missing surface entry for {name}"
         );
+    }
+}
+
+#[test]
+fn value_order_carries_matching_symbol_and_bind() {
+    let (db, _) = resolve_source(
+        "{
+            a = 1,
+            b = 2,
+            main = a,
+        }",
+    );
+
+    let root = db.module(db.root);
+    let tree = root.tree().expect("source module has no tree");
+
+    assert_eq!(root.value_order().len(), 3);
+
+    for entry in root.value_order() {
+        let sym: &ValueSym = root.nodes().get_unchecked(entry.id);
+        assert_eq!(*sym, entry.sym);
+        assert!(tree.get(entry.id).value.is_some());
     }
 }
 
@@ -101,7 +124,7 @@ fn abstract_value_and_module_are_obligations() {
     let root = db.module(db.root);
     let inner_key = ModuleName::new(interner.intern("inner"));
     let inner_def = root
-        .members
+        .members()
         .public
         .definitions
         .modules
@@ -115,7 +138,7 @@ fn abstract_value_and_module_are_obligations() {
 
     assert!(
         inner
-            .members
+            .members()
             .public
             .definitions
             .values
@@ -124,7 +147,7 @@ fn abstract_value_and_module_are_obligations() {
     );
     assert!(
         inner
-            .members
+            .members()
             .public
             .definitions
             .values
@@ -133,14 +156,14 @@ fn abstract_value_and_module_are_obligations() {
     );
     assert!(
         inner
-            .members
+            .members()
             .public
             .obligations
             .values
             .obligation(abstract_key)
             .is_some()
     );
-    assert_eq!(inner.members.outstanding_values().count(), 1);
+    assert_eq!(inner.members().outstanding_values().count(), 1);
 }
 
 #[test]
@@ -159,7 +182,7 @@ fn using_supplies_only_outstanding_members() {
     let root = db.module(db.root);
     let configured_key = ModuleName::new(interner.intern("configured"));
     let configured_sym = root
-        .members
+        .members()
         .public
         .definitions
         .modules
@@ -174,7 +197,7 @@ fn using_supplies_only_outstanding_members() {
 
     assert!(
         configured
-            .members
+            .members()
             .public
             .definitions
             .values
@@ -183,7 +206,7 @@ fn using_supplies_only_outstanding_members() {
     );
     assert!(
         configured
-            .members
+            .members()
             .public
             .definitions
             .values
@@ -192,7 +215,7 @@ fn using_supplies_only_outstanding_members() {
     );
     assert!(
         configured
-            .members
+            .members()
             .public
             .definitions
             .values
@@ -201,14 +224,14 @@ fn using_supplies_only_outstanding_members() {
     );
     assert!(
         configured
-            .members
+            .members()
             .public
             .obligations
             .values
             .obligation(port)
             .is_some()
     );
-    assert_eq!(configured.members.outstanding_values().count(), 0);
+    assert_eq!(configured.members().outstanding_values().count(), 0);
 }
 
 #[test]
@@ -225,7 +248,7 @@ fn over_prefers_left_and_unions_both_sides() {
     let root = db.module(db.root);
     let c_key = ModuleName::new(interner.intern("c"));
     let c_sym = root
-        .members
+        .members()
         .public
         .definitions
         .modules
@@ -237,7 +260,7 @@ fn over_prefers_left_and_unions_both_sides() {
     for name in ["x", "y", "z"] {
         let key = ValueName::new(interner.intern(name));
         assert!(
-            c.members
+            c.members()
                 .public
                 .definitions
                 .values
@@ -247,7 +270,7 @@ fn over_prefers_left_and_unions_both_sides() {
         );
     }
 
-    assert_eq!(c.members.outstanding_values().count(), 0);
+    assert_eq!(c.members().outstanding_values().count(), 0);
 }
 
 #[test]
@@ -264,7 +287,7 @@ fn with_unions_compatible_members() {
     let root = db.module(db.root);
     let c_key = ModuleName::new(interner.intern("c"));
     let c_sym = root
-        .members
+        .members()
         .public
         .definitions
         .modules
@@ -276,7 +299,7 @@ fn with_unions_compatible_members() {
     for name in ["x", "y"] {
         let key = ValueName::new(interner.intern(name));
         assert!(
-            c.members
+            c.members()
                 .public
                 .definitions
                 .values
@@ -316,7 +339,7 @@ fn private_members_are_recorded_in_private_scope() {
     let root = db.module(db.root);
     let inner_key = ModuleName::new(interner.intern("inner"));
     let inner_sym = root
-        .members
+        .members()
         .public
         .definitions
         .modules
@@ -329,7 +352,7 @@ fn private_members_are_recorded_in_private_scope() {
 
     assert!(
         inner
-            .members
+            .members()
             .private
             .values
             .definition(private_key)
@@ -337,7 +360,7 @@ fn private_members_are_recorded_in_private_scope() {
     );
     assert!(
         inner
-            .members
+            .members()
             .public
             .definitions
             .values
@@ -346,13 +369,267 @@ fn private_members_are_recorded_in_private_scope() {
     );
     assert!(
         inner
-            .members
+            .members()
             .public
             .definitions
             .values
             .definition(visible_key)
             .is_some()
     );
+}
+
+#[test]
+fn duplicate_value_binding_reports_collision() {
+    let (_, _, report) = compile_source(
+        "{
+            x = 1,
+            x = 2,
+            main = 1,
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn private_module_path_reports_not_exported() {
+    let (_, _, report) = compile_source(
+        "{
+            module outer = {
+                private module hidden = { x = 1 },
+                visible = 1,
+            },
+            main = outer::hidden::x,
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn entry_module_outstanding_member_reports() {
+    let (_, _, report) = compile_source(
+        "{
+            required : Num,
+            main = 1,
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn external_selection_of_incomplete_module_reports() {
+    let (_, _, report) = compile_source(
+        "{
+            module open = {
+                port : Num,
+                value = 1,
+            },
+            main = open::value,
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn using_incomplete_provider_reports() {
+    let (_, _, report) = compile_source(
+        "{
+            module app = { port : Num },
+            module provider = { other : Num },
+            module configured = app using provider,
+            main = 1,
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn module_alias_resolves_to_target_symbol() {
+    let (db, mut interner) = resolve_source(
+        "{
+            module inner = { x = 1 },
+            module alias = inner,
+            main = alias::x,
+        }",
+    );
+
+    let root = db.module(db.root);
+    let inner_key = ModuleName::new(interner.intern("inner"));
+    let alias_key = ModuleName::new(interner.intern("alias"));
+    let inner = root
+        .members()
+        .public
+        .definitions
+        .modules
+        .definition(inner_key)
+        .expect("missing inner module");
+    let alias = root
+        .members()
+        .public
+        .definitions
+        .modules
+        .definition(alias_key)
+        .expect("missing alias module");
+
+    assert_eq!(alias.sym, inner.sym);
+}
+
+#[test]
+fn module_alias_through_composed_module_resolves() {
+    resolve_source(
+        "{
+            module a = { x = 1 },
+            module b = { y = 2 },
+            module composed = a with b,
+            module alias = composed,
+            main = alias::x,
+        }",
+    );
+}
+
+#[test]
+fn module_alias_chain_resolves() {
+    resolve_source(
+        "{
+            module inner = { x = 1 },
+            module first = inner,
+            module second = first,
+            main = second::x,
+        }",
+    );
+}
+
+#[test]
+fn module_alias_cycle_reports() {
+    let (_, _, report) = compile_source(
+        "{
+            module a = b,
+            module b = a,
+            main = 1,
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn module_alias_collision_reports() {
+    let (_, _, report) = compile_source(
+        "{
+            module a = { x = 1 },
+            module a = x,
+            main = 1,
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn super_path_resolves_to_lexical_parent() {
+    resolve_source(
+        "{
+            x = 1,
+            module child = { main = super::x },
+        }",
+    );
+}
+
+#[test]
+fn nested_super_path_resolves() {
+    resolve_source(
+        "{
+            x = 1,
+            module outer = {
+                module inner = { main = super::super::x },
+            },
+        }",
+    );
+}
+
+#[test]
+fn module_alias_can_use_super_path() {
+    resolve_source(
+        "{
+            module inner = { value = 1 },
+            module child = {
+                module alias = super::inner,
+                main = alias::value,
+            },
+        }",
+    );
+}
+
+#[test]
+fn super_at_root_reports() {
+    let (_, _, report) = compile_source(
+        "{
+            main = super::x,
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn super_selecting_incomplete_parent_reports() {
+    let (_, _, report) = compile_source(
+        "{
+            required : Num,
+            module child = { main = super::required },
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn super_path_in_type_annotation_resolves() {
+    resolve_source(
+        "{
+            type T = Num,
+            module child = { value : super::T = 1 },
+        }",
+    );
+}
+
+#[test]
+fn module_binding_named_super_reports() {
+    let (_, _, report) = compile_source(
+        "{
+            module super = {},
+            main = 1,
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn super_after_module_path_resolves() {
+    resolve_source(
+        "{
+            x = 1,
+            module a = {},
+            main = a::super::x,
+        }",
+    );
+}
+
+#[test]
+fn super_after_composed_module_reports() {
+    let (_, _, report) = compile_source(
+        "{
+            module a = { x = 1 } with { y = 2 },
+            main = a::super::x,
+        }",
+    );
+
+    assert!(!report.is_empty());
 }
 
 #[test]
@@ -365,7 +642,7 @@ fn qualified_member_resolves_to_target_symbol() {
     );
 
     let root = db.module(db.root);
-    let rows = root.module.nodes.qualified_exprs.rows().collect::<Vec<_>>();
+    let rows = root.nodes().qualified_exprs.rows().collect::<Vec<_>>();
 
     assert_eq!(rows.len(), 1);
     assert!(matches!(rows[0].1, ResolvedValue::Reference(_)));

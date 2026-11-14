@@ -53,6 +53,7 @@ impl From<u32> for ModuleKey {
 pub struct SourceTrees {
     pub root: ModuleKey,
     pub trees: IndexMap<ModuleKey, Tree<Loc>>,
+    pub parents: IndexMap<ModuleKey, ModuleKey>,
 }
 
 impl SourceTrees {
@@ -61,6 +62,7 @@ impl SourceTrees {
         Self {
             root,
             trees: IndexMap::new(),
+            parents: IndexMap::new(),
         }
     }
 
@@ -68,12 +70,26 @@ impl SourceTrees {
     pub fn from_root(root: ModuleKey, tree: Tree<Loc>) -> Self {
         let mut trees = IndexMap::new();
         trees.insert(root, tree);
-        Self { root, trees }
+        Self {
+            root,
+            trees,
+            parents: IndexMap::new(),
+        }
     }
 
     #[inline]
     pub fn insert(&mut self, key: ModuleKey, tree: Tree<Loc>) -> Option<Tree<Loc>> {
         self.trees.insert(key, tree)
+    }
+
+    #[inline]
+    pub fn set_parent(&mut self, child: ModuleKey, parent: ModuleKey) {
+        self.parents.insert(child, parent);
+    }
+
+    #[inline]
+    pub fn parent(&self, child: ModuleKey) -> Option<ModuleKey> {
+        self.parents.get(&child).copied()
     }
 
     #[inline]

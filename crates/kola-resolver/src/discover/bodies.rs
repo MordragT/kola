@@ -9,8 +9,8 @@ use kola_tree::{
 };
 
 use crate::{
-    lookup::{Lookups, MemberLookup, ModuleLookup},
-    phase::{NodeMap, ResolvedModuleType, ResolvedType, ResolvedValue},
+    metadata::{NodeMap, ResolvedModuleType, ResolvedType, ResolvedValue},
+    refs::{MemberLookup, ModuleLookup, ReferenceJobs},
     symbol::{ModuleTypeSym, TypeSym, ValueSym},
 };
 
@@ -35,17 +35,21 @@ struct Bindings {
 pub(super) struct BodyVisitor<'a> {
     input: &'a Inputs<'a>,
     state: ModuleState,
-    lookups: &'a mut Lookups,
+    references: &'a mut ReferenceJobs,
     bindings: Bindings,
     scopes: Scopes,
 }
 
 impl<'a> BodyVisitor<'a> {
-    pub(super) fn new(input: &'a Inputs<'a>, state: ModuleState, lookups: &'a mut Lookups) -> Self {
+    pub(super) fn new(
+        input: &'a Inputs<'a>,
+        state: ModuleState,
+        references: &'a mut ReferenceJobs,
+    ) -> Self {
         Self {
             input,
             state,
-            lookups,
+            references,
             bindings: Bindings::default(),
             scopes: Scopes::default(),
         }
@@ -134,7 +138,7 @@ impl<'a> Visitor<Loc> for BodyVisitor<'a> {
             // Module Type defined in another module - Just visit the module path if it exists
             self.visit_module_path(path, tree)?;
 
-            self.lookups.insert_member(MemberLookup::ModuleType {
+            self.references.insert_member(MemberLookup::ModuleType {
                 id,
                 source: self.input.sym,
                 path,
@@ -171,18 +175,11 @@ impl<'a> Visitor<Loc> for BodyVisitor<'a> {
         id: Id<node::ModulePath>,
         tree: &Tree,
     ) -> ControlFlow<Self::BreakValue> {
-        let path = tree
-            .get(id)
-            .0
-            .get(tree)
-            .iter()
-            .map(|id| *id.get(tree))
-            .collect::<Vec<_>>();
-
+        let path = *tree.get(id);
         let loc = self.span(id);
 
         // This visit method will only be called from module path's in value position
-        self.lookups
+        self.references
             .insert_module(ModuleLookup::new(path, id, self.input.sym, loc));
 
         ControlFlow::Continue(())
@@ -373,7 +370,7 @@ impl<'a> Visitor<Loc> for BodyVisitor<'a> {
         if let Some(path) = module_path {
             self.visit_module_path(path, tree)?;
 
-            self.lookups.insert_member(MemberLookup::Value {
+            self.references.insert_member(MemberLookup::Value {
                 id,
                 source: self.input.sym,
                 path,
@@ -445,7 +442,7 @@ impl<'a> Visitor<Loc> for BodyVisitor<'a> {
         if let Some(path) = path {
             self.visit_module_path(path, tree)?;
 
-            self.lookups.insert_member(MemberLookup::Type {
+            self.references.insert_member(MemberLookup::Type {
                 id,
                 source: self.input.sym,
                 path,

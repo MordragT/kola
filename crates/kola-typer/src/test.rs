@@ -1,7 +1,7 @@
 use camino::Utf8PathBuf;
 use kola_builtins::BuiltinLexicon;
 use kola_interner::{PathInterner, StrInterner};
-use kola_resolver::phase::NodeMap;
+use kola_resolver::metadata::NodeMap;
 use kola_span::{Loc, Located, Report, SourceId, Span};
 use kola_subst::Substitutable;
 use kola_tree::prelude::*;

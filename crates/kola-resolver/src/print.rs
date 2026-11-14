@@ -1,7 +1,7 @@
 use kola_print::prelude::*;
 use kola_tree::{node::AnyId, prelude::PartialRelation, print::Decorator};
 
-use crate::phase::NodeMap;
+use crate::metadata::NodeMap;
 
 pub struct ResolutionDecorator<'a>(pub &'a NodeMap);
 
@@ -53,13 +53,6 @@ impl<'a> Decorator<'a> for ResolutionDecorator<'a> {
             AnyId::QualifiedType(id) => self
                 .0
                 .qualified_types
-                .get_opt(id)
-                .expect("resolution metadata missing")
-                .red()
-                .display_in(arena),
-            AnyId::TypeVar(id) => self
-                .0
-                .type_vars
                 .get_opt(id)
                 .expect("resolution metadata missing")
                 .red()

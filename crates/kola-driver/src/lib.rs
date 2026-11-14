@@ -145,11 +145,11 @@ impl Driver {
                     continue;
                 }
 
-                let resolution_decorator = ResolutionDecorator(&view.module.nodes);
+                let resolution_decorator = ResolutionDecorator(view.nodes());
                 let decorators = Decorators::new().with(&resolution_decorator);
 
-                let source_id = view.module.loc.path;
-                let tree = view.tree();
+                let source_id = view.loc().path;
+                let tree = view.tree().expect("source module has no tree");
 
                 let tree_printer = TreePrinter::new(tree, &self.str_interner, decorators, false);
 
@@ -157,7 +157,7 @@ impl Driver {
                     "{} SourceId {}, ModuleSym {}\n{}",
                     "Resolved Abstract Syntax Tree".bold().bright_white(),
                     source_id,
-                    view.sym,
+                    view.sym(),
                     tree_printer.render(&tree.root_id(), self.print_options, &self.arena)
                 );
             }
@@ -205,18 +205,18 @@ impl Driver {
                     continue;
                 }
 
-                let Some(annots) = type_annotations.get(&view.sym) else {
+                let Some(annots) = type_annotations.get(&view.sym()) else {
                     continue;
                 };
 
-                let resolution_decorator = ResolutionDecorator(&view.module.nodes);
+                let resolution_decorator = ResolutionDecorator(view.nodes());
                 let type_decorator = TypeDecorator(annots);
                 let decorators = Decorators::new()
                     .with(&resolution_decorator)
                     .with(&type_decorator);
 
-                let source_id = view.module.loc.path;
-                let tree = view.tree();
+                let source_id = view.loc().path;
+                let tree = view.tree().expect("source module has no tree");
 
                 let tree_printer = TreePrinter::new(tree, &self.str_interner, decorators, false);
 
@@ -224,7 +224,7 @@ impl Driver {
                     "{} SourceId {}, ModuleSym {}\n{}",
                     "Typed Abstract Syntax Tree".bold().bright_white(),
                     source_id,
-                    view.sym,
+                    view.sym(),
                     tree_printer.render(&tree.root_id(), self.print_options, &self.arena)
                 );
             }

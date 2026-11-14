@@ -1,6 +1,6 @@
 use std::fmt;
 
-use bumpalo::{collections::Vec, Bump};
+use bumpalo::{Bump, collections::Vec};
 
 use super::notation::{Notation, NotationRepr};
 

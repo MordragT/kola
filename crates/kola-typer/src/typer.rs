@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 use kola_builtins::{BuiltinLexicon, BuiltinType};
 use kola_interner::StrInterner;
 use kola_resolver::{
-    phase::{NodeMap, ResolvedType, ResolvedValue},
+    metadata::{NodeMap, ResolvedType, ResolvedValue},
     symbol::ValueSym,
 };
 use kola_span::{Diagnostic, IntoDiagnostic, Loc, Report};

@@ -243,7 +243,7 @@ pub struct ModuleError;
 pub struct ModuleBody(pub SliceId<Bind>);
 
 #[derive(
-    Debug, Notate, From, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+    Debug, Notate, From, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 #[notate(with = TreePrinter<'a>, color = "cyan")]
 pub struct ModulePath(pub SliceId<ModuleName>);
