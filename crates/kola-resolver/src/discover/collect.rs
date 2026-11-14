@@ -67,26 +67,56 @@ impl<'a> Collector<'a> {
         self.state.module.nodes.set(id, sym);
     }
 
+    fn define_module(
+        &mut self,
+        vis: node::Vis,
+        name: ModuleName,
+        sym: ModuleSym,
+        id: Id<node::ModuleBind>,
+    ) {
+        let definition = Definition {
+            sym,
+            origin: sym,
+            site: (self.input.sym, id),
+        };
+
+        match vis {
+            node::Vis::Public => self
+                .state
+                .module
+                .members
+                .public
+                .definitions
+                .modules
+                .define(name, definition),
+            node::Vis::Private => self
+                .state
+                .module
+                .members
+                .private
+                .modules
+                .define(name, definition),
+        }
+    }
+
     pub fn insert_module_type(
         &mut self,
         id: Id<node::ModuleTypeBind>,
         loc: Loc,
-        vis: node::Vis,
         name: ModuleTypeName,
         sym: ModuleTypeSym,
     ) -> bool {
         if let Some(bind) = self
             .state
             .module
-            .names
-            .get(name)
+            .members
+            .get_module_type(name)
             .and_then(|binding| self.defs.get(binding.sym))
         {
             self.name_collision((id, loc), bind);
             return false;
         }
 
-        self.state.module.names.insert_module_type(name, vis, sym);
         self.defs.insert_module_type(sym, id, loc);
         true
     }
@@ -95,22 +125,20 @@ impl<'a> Collector<'a> {
         &mut self,
         id: Id<node::ModuleBind>,
         loc: Loc,
-        vis: node::Vis,
         name: ModuleName,
         sym: ModuleSym,
     ) -> bool {
         if let Some(bind) = self
             .state
             .module
-            .names
-            .get(name)
+            .members
+            .get_module(name)
             .and_then(|binding| self.defs.get(binding.sym))
         {
             self.name_collision((id, loc), bind);
             return false;
         }
 
-        self.state.module.names.insert_module(name, vis, sym);
         self.defs.insert_module(sym, id, loc);
         true
     }
@@ -119,22 +147,20 @@ impl<'a> Collector<'a> {
         &mut self,
         id: Id<node::TypeBind>,
         loc: Loc,
-        vis: node::Vis,
         name: TypeName,
         sym: TypeSym,
     ) -> bool {
         if let Some(bind) = self
             .state
             .module
-            .names
-            .get(name)
+            .members
+            .get_type(name)
             .and_then(|binding| self.defs.get(binding.sym))
         {
             self.name_collision((id, loc), bind);
             return false;
         }
 
-        self.state.module.names.insert_type(name, vis, sym);
         self.defs.insert_type(sym, id, loc);
         true
     }
@@ -143,22 +169,20 @@ impl<'a> Collector<'a> {
         &mut self,
         id: Id<node::ValueBind>,
         loc: Loc,
-        vis: node::Vis,
         name: ValueName,
         sym: ValueSym,
     ) -> bool {
         if let Some(bind) = self
             .state
             .module
-            .names
-            .get(name)
+            .members
+            .get_value(name)
             .and_then(|binding| self.defs.get(binding.sym))
         {
             self.name_collision((id, loc), bind);
             return false;
         }
 
-        self.state.module.names.insert_value(name, vis, sym);
         self.defs.insert_value(sym, id, loc);
         true
     }
@@ -201,27 +225,48 @@ impl<'a> Collector<'a> {
             self.entry_points.push(sym);
         }
 
-        if self.insert_value(id, loc, vis, name, sym) && vis == node::Vis::Public {
-            match bind.value {
-                Some(_) => self.state.module.members.definitions.values.define(
-                    name,
-                    Definition {
-                        sym,
-                        origin: sym,
-                        site: (self.input.sym, id),
-                    },
-                ),
-                None => {
+        if self.insert_value(id, loc, name, sym) {
+            match (vis, bind.value) {
+                (node::Vis::Public, Some(_)) => {
+                    self.state.module.members.public.definitions.values.define(
+                        name,
+                        Definition {
+                            sym,
+                            origin: sym,
+                            site: (self.input.sym, id),
+                        },
+                    )
+                }
+                (node::Vis::Public, None) => {
                     if let Some(ty_scheme) = bind.ty_scheme {
-                        self.state.module.members.obligations.values.obligate(
-                            name,
-                            Obligation {
-                                loc,
-                                declared: ty_scheme,
-                            },
-                        );
+                        self.state
+                            .module
+                            .members
+                            .public
+                            .obligations
+                            .values
+                            .obligate(
+                                name,
+                                Obligation {
+                                    sym,
+                                    loc,
+                                    site: (self.input.sym, id),
+                                    declared: ty_scheme,
+                                },
+                            );
                     }
                 }
+                (node::Vis::Private, Some(_)) => {
+                    self.state.module.members.private.values.define(
+                        name,
+                        Definition {
+                            sym,
+                            origin: sym,
+                            site: (self.input.sym, id),
+                        },
+                    );
+                }
+                (node::Vis::Private, None) => {}
             }
         }
     }
@@ -235,15 +280,30 @@ impl<'a> Collector<'a> {
         self.insert_symbol(id, sym);
         self.state.type_graph.add_node(sym);
 
-        if self.insert_type(id, loc, vis, name, sym) && vis == node::Vis::Public {
-            self.state.module.members.definitions.types.define(
-                name,
-                Definition {
-                    sym,
-                    origin: sym,
-                    site: (self.input.sym, id),
-                },
-            );
+        if self.insert_type(id, loc, name, sym) {
+            let definition = Definition {
+                sym,
+                origin: sym,
+                site: (self.input.sym, id),
+            };
+
+            match vis {
+                node::Vis::Public => self
+                    .state
+                    .module
+                    .members
+                    .public
+                    .definitions
+                    .types
+                    .define(name, definition),
+                node::Vis::Private => self
+                    .state
+                    .module
+                    .members
+                    .private
+                    .types
+                    .define(name, definition),
+            }
         }
     }
 
@@ -261,15 +321,30 @@ impl<'a> Collector<'a> {
         self.insert_symbol(id, sym);
         self.state.module_type_graph.add_node(sym);
 
-        if self.insert_module_type(id, loc, vis, name, sym) && vis == node::Vis::Public {
-            self.state.module.members.definitions.module_types.define(
-                name,
-                Definition {
-                    sym,
-                    origin: sym,
-                    site: (self.input.sym, id),
-                },
-            );
+        if self.insert_module_type(id, loc, name, sym) {
+            let definition = Definition {
+                sym,
+                origin: sym,
+                site: (self.input.sym, id),
+            };
+
+            match vis {
+                node::Vis::Public => self
+                    .state
+                    .module
+                    .members
+                    .public
+                    .definitions
+                    .module_types
+                    .define(name, definition),
+                node::Vis::Private => self
+                    .state
+                    .module
+                    .members
+                    .private
+                    .module_types
+                    .define(name, definition),
+            }
         }
     }
 
@@ -285,9 +360,18 @@ impl<'a> Collector<'a> {
                 self.state
                     .module
                     .members
+                    .public
                     .obligations
                     .modules
-                    .obligate(name, Obligation { loc, declared: ty });
+                    .obligate(
+                        name,
+                        Obligation {
+                            sym: ModuleSym::new(),
+                            loc,
+                            site: (self.input.sym, id),
+                            declared: ty,
+                        },
+                    );
             }
             return;
         };
@@ -300,15 +384,8 @@ impl<'a> Collector<'a> {
                 self.insert_symbol(id, sym);
                 self.insert_symbol(import_id, sym);
 
-                if self.insert_module(id, loc, vis, name, sym) && vis == node::Vis::Public {
-                    self.state.module.members.definitions.modules.define(
-                        name,
-                        Definition {
-                            sym,
-                            origin: sym,
-                            site: (self.input.sym, id),
-                        },
-                    );
+                if self.insert_module(id, loc, name, sym) {
+                    self.define_module(vis, name, sym, id);
                 }
 
                 self.module_graph.add_dependency(self.input.sym, sym);
@@ -326,15 +403,8 @@ impl<'a> Collector<'a> {
 
                 self.insert_symbol(id, sym);
 
-                if self.insert_module(id, loc, vis, name, sym) && vis == node::Vis::Public {
-                    self.state.module.members.definitions.modules.define(
-                        name,
-                        Definition {
-                            sym,
-                            origin: sym,
-                            site: (self.input.sym, id),
-                        },
-                    );
+                if self.insert_module(id, loc, name, sym) {
+                    self.define_module(vis, name, sym, id);
                 }
 
                 self.module_graph.add_dependency(self.input.sym, sym);
@@ -346,15 +416,8 @@ impl<'a> Collector<'a> {
 
                 self.insert_symbol(id, sym);
 
-                if self.insert_module(id, loc, vis, name, sym) && vis == node::Vis::Public {
-                    self.state.module.members.definitions.modules.define(
-                        name,
-                        Definition {
-                            sym,
-                            origin: sym,
-                            site: (self.input.sym, id),
-                        },
-                    );
+                if self.insert_module(id, loc, name, sym) {
+                    self.define_module(vis, name, sym, id);
                 }
 
                 self.module_graph.add_dependency(self.input.sym, sym);
@@ -397,7 +460,7 @@ impl<'a> Collector<'a> {
         self.state.module.nodes.set(merge_id, sym);
         self.state
             .composed
-            .push((sym, ModuleBuilder::new(loc, self.input.key)));
+            .push((sym, ModuleBuilder::composed(loc, self.input.key)));
         self.module_graph.add_node(sym);
         self.state.compose_jobs.push(ComposeJob {
             sym,

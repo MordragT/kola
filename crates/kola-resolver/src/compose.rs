@@ -9,7 +9,10 @@ use kola_tree::{
 
 use crate::{
     env::ModuleMap,
-    surface::{Definitions, ModuleDefinitions, ModuleMembers, ModuleObligations, Obligations},
+    phase::ResolvedModule,
+    surface::{
+        Definitions, ModuleDefinitions, ModuleMembers, ModuleObligations, ModuleScope, Obligations,
+    },
     symbol::{FileMap, ModuleGraph, ModuleSym},
 };
 
@@ -138,8 +141,6 @@ impl Composer<'_> {
             .expect("composed module missing")
             .members = members;
 
-        self.populate_names(job.sym);
-
         Ok(())
     }
 
@@ -209,7 +210,7 @@ impl Composer<'_> {
                 self.compose(current)?;
             }
 
-            let Some(binding) = self.modules[&current].names.get_module(name) else {
+            let Some(binding) = self.modules[&current].members.get_module(name) else {
                 return Err(Diagnostic::error(loc, "Module not found")
                     .with_help("Check that the module is defined in this scope."));
             };
@@ -226,32 +227,13 @@ impl Composer<'_> {
             self.compose(current)?;
         }
 
+        self.modules
+            .get_mut(&parent)
+            .expect("parent module missing")
+            .nodes
+            .set(path_id, ResolvedModule(current));
+
         Ok(current)
-    }
-
-    fn populate_names(&mut self, sym: ModuleSym) {
-        let members = self.modules[&sym].members.clone();
-        let module = self.modules.get_mut(&sym).expect("composed module missing");
-
-        for &(name, definition) in &members.definitions.values.entries {
-            module.names.insert_value(name, Vis::Public, definition.sym);
-        }
-
-        for &(name, definition) in &members.definitions.types.entries {
-            module.names.insert_type(name, Vis::Public, definition.sym);
-        }
-
-        for &(name, definition) in &members.definitions.modules.entries {
-            module
-                .names
-                .insert_module(name, Vis::Public, definition.sym);
-        }
-
-        for &(name, definition) in &members.definitions.module_types.entries {
-            module
-                .names
-                .insert_module_type(name, Vis::Public, definition.sym);
-        }
     }
 }
 
@@ -274,35 +256,74 @@ fn compose_with(
     loc: Loc,
 ) -> Result<ModuleMembers, Diagnostic> {
     Ok(ModuleMembers {
-        definitions: ModuleDefinitions {
-            values: merge_with(&lhs.definitions.values, &rhs.definitions.values, loc)?,
-            types: merge_with(&lhs.definitions.types, &rhs.definitions.types, loc)?,
-            modules: merge_with(&lhs.definitions.modules, &rhs.definitions.modules, loc)?,
-            module_types: merge_with(
-                &lhs.definitions.module_types,
-                &rhs.definitions.module_types,
-                loc,
-            )?,
+        public: ModuleScope {
+            definitions: ModuleDefinitions {
+                values: merge_with(
+                    &lhs.public.definitions.values,
+                    &rhs.public.definitions.values,
+                    loc,
+                )?,
+                types: merge_with(
+                    &lhs.public.definitions.types,
+                    &rhs.public.definitions.types,
+                    loc,
+                )?,
+                modules: merge_with(
+                    &lhs.public.definitions.modules,
+                    &rhs.public.definitions.modules,
+                    loc,
+                )?,
+                module_types: merge_with(
+                    &lhs.public.definitions.module_types,
+                    &rhs.public.definitions.module_types,
+                    loc,
+                )?,
+            },
+            obligations: ModuleObligations {
+                values: merge_obligations(
+                    &lhs.public.obligations.values,
+                    &rhs.public.obligations.values,
+                ),
+                modules: merge_obligations(
+                    &lhs.public.obligations.modules,
+                    &rhs.public.obligations.modules,
+                ),
+            },
         },
-        obligations: ModuleObligations {
-            values: merge_obligations(&lhs.obligations.values, &rhs.obligations.values),
-            modules: merge_obligations(&lhs.obligations.modules, &rhs.obligations.modules),
-        },
+        private: ModuleDefinitions::default(),
     })
 }
 
 fn compose_over(lhs: &ModuleMembers, rhs: &ModuleMembers) -> ModuleMembers {
     ModuleMembers {
-        definitions: ModuleDefinitions {
-            values: merge_over(&lhs.definitions.values, &rhs.definitions.values),
-            types: merge_over(&lhs.definitions.types, &rhs.definitions.types),
-            modules: merge_over(&lhs.definitions.modules, &rhs.definitions.modules),
-            module_types: merge_over(&lhs.definitions.module_types, &rhs.definitions.module_types),
+        public: ModuleScope {
+            definitions: ModuleDefinitions {
+                values: merge_over(
+                    &lhs.public.definitions.values,
+                    &rhs.public.definitions.values,
+                ),
+                types: merge_over(&lhs.public.definitions.types, &rhs.public.definitions.types),
+                modules: merge_over(
+                    &lhs.public.definitions.modules,
+                    &rhs.public.definitions.modules,
+                ),
+                module_types: merge_over(
+                    &lhs.public.definitions.module_types,
+                    &rhs.public.definitions.module_types,
+                ),
+            },
+            obligations: ModuleObligations {
+                values: merge_obligations(
+                    &lhs.public.obligations.values,
+                    &rhs.public.obligations.values,
+                ),
+                modules: merge_obligations(
+                    &lhs.public.obligations.modules,
+                    &rhs.public.obligations.modules,
+                ),
+            },
         },
-        obligations: ModuleObligations {
-            values: merge_obligations(&lhs.obligations.values, &rhs.obligations.values),
-            modules: merge_obligations(&lhs.obligations.modules, &rhs.obligations.modules),
-        },
+        private: ModuleDefinitions::default(),
     }
 }
 
@@ -310,15 +331,15 @@ fn compose_using(lhs: &ModuleMembers, rhs: &ModuleMembers) -> ModuleMembers {
     let mut members = lhs.clone();
 
     supply(
-        &mut members.definitions.values,
-        &lhs.obligations.values,
-        &rhs.definitions.values,
+        &mut members.public.definitions.values,
+        &lhs.public.obligations.values,
+        &rhs.public.definitions.values,
     );
 
     supply(
-        &mut members.definitions.modules,
-        &lhs.obligations.modules,
-        &rhs.definitions.modules,
+        &mut members.public.definitions.modules,
+        &lhs.public.obligations.modules,
+        &rhs.public.definitions.modules,
     );
 
     members
@@ -371,9 +392,14 @@ where
     merged
 }
 
-fn merge_obligations<K, D>(lhs: &Obligations<K, D>, rhs: &Obligations<K, D>) -> Obligations<K, D>
+fn merge_obligations<K, S, B, D>(
+    lhs: &Obligations<K, S, B, D>,
+    rhs: &Obligations<K, S, B, D>,
+) -> Obligations<K, S, B, D>
 where
     K: Ord + Copy,
+    S: Copy,
+    B: Copy,
     D: Copy,
 {
     let mut merged = lhs.clone();
@@ -389,7 +415,7 @@ where
 
 fn supply<K, S, B, D>(
     definitions: &mut Definitions<K, S, B>,
-    obligations: &Obligations<K, D>,
+    obligations: &Obligations<K, S, B, D>,
     provider: &Definitions<K, S, B>,
 ) where
     K: Ord + Copy,

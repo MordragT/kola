@@ -3,14 +3,12 @@ use std::ops::ControlFlow;
 use kola_builtins::{BuiltinLexicon, BuiltinType};
 use kola_interner::StrInterner;
 use kola_resolver::{
-    def::DefMap,
-    env::ModuleMap,
-    phase::{NodeMap, ResolvedModule},
+    phase::{NodeMap, ResolvedType, ResolvedValue},
     symbol::ValueSym,
 };
 use kola_span::{Diagnostic, IntoDiagnostic, Loc, Report};
 use kola_subst::Substitutable;
-use kola_tree::{node::Vis, prelude::*};
+use kola_tree::prelude::*;
 use kola_types::{
     class::TypeClass,
     env::{LocalTypeEnv, TypeEnv},
@@ -43,8 +41,6 @@ pub struct Typer<'a, N> {
     local_env: LocalTypeEnv,
     module_env: &'a TypeEnv,
     global_env: &'a TypeEnv,
-    modules: &'a ModuleMap,
-    defs: &'a DefMap,
     nodes: &'a NodeMap,
     entry_points: &'a [ValueSym],
     cons: &'a mut Constraints,
@@ -58,8 +54,6 @@ impl<'a, N> Typer<'a, N> {
         spans: &'a Tree,
         module_env: &'a TypeEnv,
         global_env: &'a TypeEnv,
-        modules: &'a ModuleMap,
-        defs: &'a DefMap,
         nodes: &'a NodeMap,
         entry_points: &'a [ValueSym],
         cons: &'a mut Constraints,
@@ -75,9 +69,7 @@ impl<'a, N> Typer<'a, N> {
             local_env: LocalTypeEnv::new(),
             module_env,
             global_env,
-            modules,
             nodes,
-            defs,
             entry_points,
             cons,
             interner,
@@ -370,46 +362,31 @@ where
         let type_name = *ty.get(tree);
         let span = self.span(id);
 
-        let poly_t = if let Some(path) = path {
-            // Module-qualified path
-            let ResolvedModule(module_sym) = *self.nodes.get_unchecked(path);
-
-            let module_def = &self.defs[module_sym];
-            let module = &self.modules[&module_sym];
-
-            let Some(binding) = module.names.get_type(type_name) else {
-                return ControlFlow::Break(
-                    Diagnostic::error(span, "Type not found")
-                        .with_trace([("In this module".to_owned(), module_def.1)]),
-                );
-            };
-
-            let poly_t = &self.global_env[binding.sym];
-
-            if binding.vis == Vis::Private {
-                let type_def = self.defs[binding.sym];
-
-                return ControlFlow::Break(
-                    Diagnostic::error(span, "Type is not exported from the module").with_trace([
-                        ("In this module".to_owned(), module_def.1),
-                        ("Declared here".to_owned(), type_def.1),
-                    ]),
-                );
+        let poly_t = if path.is_some() {
+            match *self.nodes.get_opt(id).expect("resolution metadata missing") {
+                ResolvedType::Reference(sym) => self.global_env[sym].clone(),
+                ResolvedType::Builtin(_) => {
+                    return ControlFlow::Break(Diagnostic::error(span, "Type not found in scope"));
+                }
             }
-
-            poly_t.clone()
         } else if let Some(local_t) = self.local_env.get(&type_name) {
             // Local type parameter (like 'a' in forall a)
             PolyType::from_mono(local_t.clone())
         } else if let Some(poly_t) = self
             .nodes
-            .get_opt(id).expect("typed metadata missing")
+            .get_opt(id)
+            .expect("typed metadata missing")
             .into_reference()
             .and_then(|sym| self.module_env.get_type(sym))
         {
             // Module-level type definition (like 'Person')
             poly_t.clone()
-        } else if let Some(builtin_t) = self.nodes.get_opt(id).expect("typed metadata missing").into_builtin() {
+        } else if let Some(builtin_t) = self
+            .nodes
+            .get_opt(id)
+            .expect("typed metadata missing")
+            .into_builtin()
+        {
             match builtin_t {
                 BuiltinType::Unit => PolyType::from_mono(MonoType::UNIT),
                 BuiltinType::Bool => PolyType::from_mono(MonoType::BOOL),
@@ -620,10 +597,14 @@ where
             Row::Empty
         };
 
-        let fields = fields.get(tree).iter().copied().fold(tail_t, |acc_t, field| {
-            let head_t = self.types.get_unchecked(field).clone();
-            acc_t.extend(head_t)
-        });
+        let fields = fields
+            .get(tree)
+            .iter()
+            .copied()
+            .fold(tail_t, |acc_t, field| {
+                let head_t = self.types.get_unchecked(field).clone();
+                acc_t.extend(head_t)
+            });
 
         self.insert_type(id, MonoType::record(fields));
         ControlFlow::Continue(())
@@ -781,7 +762,11 @@ where
     /// - Creates a labeled type for the variant case
     ///
     /// Type signature: Creates `LabeledType` for variant type construction
-    fn visit_tag_type(&mut self, id: Id<node::TagType>, tree: &Tree) -> ControlFlow<Self::BreakValue> {
+    fn visit_tag_type(
+        &mut self,
+        id: Id<node::TagType>,
+        tree: &Tree,
+    ) -> ControlFlow<Self::BreakValue> {
         let node::TagType { name, ty } = *id.get(tree);
 
         let label = Label(name.get(tree).0);
@@ -826,7 +811,9 @@ where
         } = *id.get(tree);
 
         // TODO: instead of these entrypoint hacks it would be nicer if main would just be an own node maybe ?
-        let is_entrypoint = self.entry_points.contains(self.nodes.get_opt(id).expect("typed metadata missing"));
+        let is_entrypoint = self
+            .entry_points
+            .contains(self.nodes.get_opt(id).expect("typed metadata missing"));
 
         if is_entrypoint {
             self.effects_stack.push(Row::var());
@@ -982,46 +969,33 @@ where
 
         let name = *source.get(tree);
 
-        let base_t = if let Some(path) = module_path {
-            // Module-qualified path
-            let ResolvedModule(module_sym) = *self.nodes.get_unchecked(path);
-
-            let module_def = &self.defs[module_sym];
-            let module = &self.modules[&module_sym];
-
-            let Some(binding) = module.names.get_value(name) else {
-                return ControlFlow::Break(
-                    Diagnostic::error(span, "Value not found")
-                        .with_trace([("In this module".to_owned(), module_def.1)]),
-                );
-            };
-
-            let poly_t = &self.global_env[binding.sym];
-
-            if binding.vis == Vis::Private {
-                let value_def = self.defs[binding.sym];
-
-                return ControlFlow::Break(
-                    Diagnostic::error(span, "Value is not exported from the module").with_trace([
-                        ("In this module".to_owned(), module_def.1),
-                        ("Declared here".to_owned(), value_def.1),
-                    ]),
-                );
+        let base_t = if module_path.is_some() {
+            match *self.nodes.get_opt(id).expect("resolution metadata missing") {
+                ResolvedValue::Reference(sym) => {
+                    self.global_env[sym].instantiate(|from, to| self.cons.constrain_inst(from, to))
+                }
+                ResolvedValue::Builtin(_) => {
+                    return ControlFlow::Break(Diagnostic::error(span, "Value not found in scope"));
+                }
             }
-
-            poly_t.instantiate(|from, to| self.cons.constrain_inst(from, to))
         } else if let Some(local_t) = self.local_env.get(&name) {
             // Local let-bound variable
             local_t.clone()
         } else if let Some(poly_t) = self
             .nodes
-            .get_opt(id).expect("typed metadata missing")
+            .get_opt(id)
+            .expect("typed metadata missing")
             .into_reference()
             .and_then(|sym| self.module_env.get_value(sym))
         {
             // Module-level value definition
             poly_t.instantiate(|from, to| self.cons.constrain_inst(from, to))
-        } else if let Some(builtin_id) = self.nodes.get_opt(id).expect("typed metadata missing").into_builtin() {
+        } else if let Some(builtin_id) = self
+            .nodes
+            .get_opt(id)
+            .expect("typed metadata missing")
+            .into_builtin()
+        {
             let pt = builtin_type(builtin_id, &self.lexicon);
 
             pt.instantiate(|from, to| self.cons.constrain_inst(from, to))
@@ -1490,7 +1464,11 @@ where
     /// Type signatures:
     /// - `-`: `Num → Num` (numeric negation)
     /// - `!`: `Bool → Bool` (logical negation)
-    fn visit_unary_op(&mut self, id: Id<node::UnaryOp>, tree: &Tree) -> ControlFlow<Self::BreakValue> {
+    fn visit_unary_op(
+        &mut self,
+        id: Id<node::UnaryOp>,
+        tree: &Tree,
+    ) -> ControlFlow<Self::BreakValue> {
         let operand_t = match id.get(tree) {
             &node::UnaryOp::Neg => MonoType::NUM,
             &node::UnaryOp::Not => MonoType::BOOL,
@@ -1648,7 +1626,11 @@ where
     /// supporting polymorphism at top-level value bindings.
     ///
     /// For polymorphic local bindings, use (non-exported) top-level value bindings instead.
-    fn visit_let_expr(&mut self, id: Id<node::LetExpr>, tree: &Tree) -> ControlFlow<Self::BreakValue> {
+    fn visit_let_expr(
+        &mut self,
+        id: Id<node::LetExpr>,
+        tree: &Tree,
+    ) -> ControlFlow<Self::BreakValue> {
         let &node::LetExpr {
             name,
             value_type,
@@ -1787,7 +1769,11 @@ where
     /// ```
     ///
     /// Type signature: `Bool → α → α → α`
-    fn visit_if_expr(&mut self, id: Id<node::IfExpr>, tree: &Tree) -> ControlFlow<Self::BreakValue> {
+    fn visit_if_expr(
+        &mut self,
+        id: Id<node::IfExpr>,
+        tree: &Tree,
+    ) -> ControlFlow<Self::BreakValue> {
         self.walk_if_expr(id, tree)?;
 
         let span = self.span(id);
@@ -2004,7 +1990,11 @@ where
         ControlFlow::Continue(())
     }
 
-    fn visit_do_expr(&mut self, id: Id<node::DoExpr>, tree: &Tree) -> ControlFlow<Self::BreakValue> {
+    fn visit_do_expr(
+        &mut self,
+        id: Id<node::DoExpr>,
+        tree: &Tree,
+    ) -> ControlFlow<Self::BreakValue> {
         let span = self.span(id);
 
         let node::DoExpr { op, arg } = *id.get(tree);
@@ -2044,7 +2034,11 @@ where
         ControlFlow::Continue(())
     }
 
-    fn visit_tag_expr(&mut self, id: Id<node::TagExpr>, tree: &Tree) -> ControlFlow<Self::BreakValue> {
+    fn visit_tag_expr(
+        &mut self,
+        id: Id<node::TagExpr>,
+        tree: &Tree,
+    ) -> ControlFlow<Self::BreakValue> {
         let tag = Label(id.get(tree).0.get(tree).0);
 
         // We want to create an open row type for the tag expression
@@ -2087,7 +2081,9 @@ where
             node::Expr::List(id) => self.types.get_opt(id).expect("typed metadata missing"),
             node::Expr::Record(id) => self.types.get_opt(id).expect("typed metadata missing"),
             node::Expr::RecordExtend(id) => self.types.get_opt(id).expect("typed metadata missing"),
-            node::Expr::RecordRestrict(id) => self.types.get_opt(id).expect("typed metadata missing"),
+            node::Expr::RecordRestrict(id) => {
+                self.types.get_opt(id).expect("typed metadata missing")
+            }
             node::Expr::RecordUpdate(id) => self.types.get_opt(id).expect("typed metadata missing"),
             node::Expr::RecordMerge(id) => self.types.get_opt(id).expect("typed metadata missing"),
             node::Expr::Unary(id) => self.types.get_opt(id).expect("typed metadata missing"),
@@ -2167,7 +2163,8 @@ mod tests {
 
         let left = builder.alloc_located((node::LiteralExpr::Bool(true), test_loc()));
         let right = builder.alloc_located((node::LiteralExpr::Num(10.0), test_loc()));
-        let binary = node::BinaryExpr::new_in(node::BinaryOp::Eq, left, right, test_loc(), &mut builder);
+        let binary =
+            node::BinaryExpr::new_in(node::BinaryOp::Eq, left, right, test_loc(), &mut builder);
 
         let (errors, _) = run_typer(builder, binary).unwrap_err();
 

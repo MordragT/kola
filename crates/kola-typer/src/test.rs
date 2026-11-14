@@ -1,7 +1,7 @@
 use camino::Utf8PathBuf;
 use kola_builtins::BuiltinLexicon;
 use kola_interner::{PathInterner, StrInterner};
-use kola_resolver::{def::DefMap, env::ModuleMap, phase::NodeMap};
+use kola_resolver::phase::NodeMap;
 use kola_span::{Loc, Located, Report, SourceId, Span};
 use kola_subst::Substitutable;
 use kola_tree::prelude::*;
@@ -30,9 +30,7 @@ where
     let mut interner = StrInterner::default(); // TODO for tests with builtin types the interner should be passed
     let lexicon = BuiltinLexicon::new(&mut interner);
 
-    let modules = ModuleMap::new();
     let nodes = NodeMap::new();
-    let defs = DefMap::new();
 
     let mut cons = Constraints::new();
 
@@ -41,8 +39,6 @@ where
         spans,
         &module_type_env,
         &global_type_env,
-        &modules,
-        &defs,
         &nodes,
         &[],
         &mut cons,

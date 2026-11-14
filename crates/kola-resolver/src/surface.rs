@@ -1,19 +1,17 @@
 use kola_span::Loc;
 use kola_tree::{
     node::{
-        ModuleBind, ModuleName, ModuleType, ModuleTypeBind, ModuleTypeName, TypeBind, TypeName,
-        TypeScheme, ValueBind, ValueName,
+        AnyName, ModuleBind, ModuleName, ModuleType, ModuleTypeBind, ModuleTypeName, TypeBind,
+        TypeName, TypeScheme, ValueBind, ValueName, Vis,
     },
     prelude::Id,
 };
 
-use crate::symbol::{ModuleSym, ModuleTypeSym, TypeSym, ValueSym};
+use crate::{
+    name::Binding,
+    symbol::{AnySym, ModuleSym, ModuleTypeSym, TypeSym, ValueSym},
+};
 
-/// A definition at a typed source site.
-///
-/// `origin` is the identity used for conflict checks. It is equal to `sym` for
-/// source definitions; a `using` supplied definition may keep the provider's
-/// origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Definition<S, B> {
     pub sym: S,
@@ -22,12 +20,13 @@ pub struct Definition<S, B> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Obligation<D> {
+pub struct Obligation<S, B, D> {
+    pub sym: S,
     pub loc: Loc,
+    pub site: (ModuleSym, Id<B>),
     pub declared: D,
 }
 
-/// The public definitions of one namespace, sorted by key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Definitions<K, S, B> {
     pub entries: Vec<(K, Definition<S, B>)>,
@@ -63,13 +62,12 @@ impl<K: Ord + Copy, S, B> Definitions<K, S, B> {
     }
 }
 
-/// The abstract obligations of one namespace, sorted by key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Obligations<K, D> {
-    pub entries: Vec<(K, Obligation<D>)>,
+pub struct Obligations<K, S, B, D> {
+    pub entries: Vec<(K, Obligation<S, B, D>)>,
 }
 
-impl<K, D> Default for Obligations<K, D> {
+impl<K, S, B, D> Default for Obligations<K, S, B, D> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
@@ -77,13 +75,13 @@ impl<K, D> Default for Obligations<K, D> {
     }
 }
 
-impl<K: Ord + Copy, D> Obligations<K, D> {
+impl<K: Ord + Copy, S, B, D> Obligations<K, S, B, D> {
     #[inline]
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn obligate(&mut self, key: K, obligation: Obligation<D>) {
+    pub fn obligate(&mut self, key: K, obligation: Obligation<S, B, D>) {
         match self.entries.binary_search_by(|(k, _)| k.cmp(&key)) {
             Ok(index) => self.entries[index].1 = obligation,
             Err(index) => self.entries.insert(index, (key, obligation)),
@@ -91,27 +89,31 @@ impl<K: Ord + Copy, D> Obligations<K, D> {
     }
 
     #[inline]
-    pub fn obligation(&self, key: K) -> Option<&Obligation<D>> {
+    pub fn obligation(&self, key: K) -> Option<&Obligation<S, B, D>> {
         self.entries
             .binary_search_by(|(k, _)| k.cmp(&key))
             .ok()
             .map(|index| &self.entries[index].1)
     }
 
-    /// Declared obligations that the given definitions do not satisfy yet.
-    pub fn outstanding<'a, S, B>(
+    pub fn outstanding<'a>(
         &'a self,
         definitions: &'a Definitions<K, S, B>,
-    ) -> impl Iterator<Item = &'a (K, Obligation<D>)> + 'a {
+    ) -> impl Iterator<Item = &'a (K, Obligation<S, B, D>)> + 'a {
         self.entries
             .iter()
             .filter(move |(key, _)| definitions.definition(*key).is_none())
     }
 }
 
-/// The public members of a module, split by role and namespace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleMembers {
+    pub public: ModuleScope,
+    pub private: ModuleDefinitions,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModuleScope {
     pub definitions: ModuleDefinitions,
     pub obligations: ModuleObligations,
 }
@@ -126,8 +128,15 @@ pub struct ModuleDefinitions {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleObligations {
-    pub values: Obligations<ValueName, Id<TypeScheme>>,
-    pub modules: Obligations<ModuleName, Id<ModuleType>>,
+    pub values: Obligations<ValueName, ValueSym, ValueBind, Id<TypeScheme>>,
+    pub modules: Obligations<ModuleName, ModuleSym, ModuleBind, Id<ModuleType>>,
+}
+
+impl ModuleScope {
+    #[inline]
+    pub fn new() -> Self {
+        Self::default()
+    }
 }
 
 impl ModuleMembers {
@@ -136,20 +145,109 @@ impl ModuleMembers {
         Self::default()
     }
 
+    pub fn get_value(&self, name: ValueName) -> Option<Binding<ValueSym>> {
+        self.public
+            .definitions
+            .values
+            .definition(name)
+            .map(|definition| Binding::new(Vis::Public, definition.sym))
+            .or_else(|| {
+                self.public
+                    .obligations
+                    .values
+                    .obligation(name)
+                    .map(|obligation| Binding::new(Vis::Public, obligation.sym))
+            })
+            .or_else(|| {
+                self.private
+                    .values
+                    .definition(name)
+                    .map(|definition| Binding::new(Vis::Private, definition.sym))
+            })
+    }
+
+    pub fn get_type(&self, name: TypeName) -> Option<Binding<TypeSym>> {
+        self.public
+            .definitions
+            .types
+            .definition(name)
+            .map(|definition| Binding::new(Vis::Public, definition.sym))
+            .or_else(|| {
+                self.private
+                    .types
+                    .definition(name)
+                    .map(|definition| Binding::new(Vis::Private, definition.sym))
+            })
+    }
+
+    pub fn get_module(&self, name: ModuleName) -> Option<Binding<ModuleSym>> {
+        self.public
+            .definitions
+            .modules
+            .definition(name)
+            .map(|definition| Binding::new(Vis::Public, definition.sym))
+            .or_else(|| {
+                self.private
+                    .modules
+                    .definition(name)
+                    .map(|definition| Binding::new(Vis::Private, definition.sym))
+            })
+    }
+
+    pub fn get_module_type(&self, name: ModuleTypeName) -> Option<Binding<ModuleTypeSym>> {
+        self.public
+            .definitions
+            .module_types
+            .definition(name)
+            .map(|definition| Binding::new(Vis::Public, definition.sym))
+            .or_else(|| {
+                self.private
+                    .module_types
+                    .definition(name)
+                    .map(|definition| Binding::new(Vis::Private, definition.sym))
+            })
+    }
+
+    pub fn get(&self, name: impl Into<AnyName>) -> Option<Binding<AnySym>> {
+        match name.into() {
+            AnyName::ModuleType(name) => self
+                .get_module_type(name)
+                .map(|binding| binding.map_sym(AnySym::ModuleType)),
+            AnyName::Module(name) => self
+                .get_module(name)
+                .map(|binding| binding.map_sym(AnySym::Module)),
+            AnyName::Type(name) => self
+                .get_type(name)
+                .map(|binding| binding.map_sym(AnySym::Type)),
+            AnyName::Value(name) => self
+                .get_value(name)
+                .map(|binding| binding.map_sym(AnySym::Value)),
+            _ => None,
+        }
+    }
+
     pub fn outstanding_values<'a>(
         &'a self,
-    ) -> impl Iterator<Item = &'a (ValueName, Obligation<Id<TypeScheme>>)> + 'a {
-        self.obligations
+    ) -> impl Iterator<Item = &'a (ValueName, Obligation<ValueSym, ValueBind, Id<TypeScheme>>)> + 'a
+    {
+        self.public
+            .obligations
             .values
-            .outstanding(&self.definitions.values)
+            .outstanding(&self.public.definitions.values)
     }
 
     pub fn outstanding_modules<'a>(
         &'a self,
-    ) -> impl Iterator<Item = &'a (ModuleName, Obligation<Id<ModuleType>>)> + 'a {
-        self.obligations
+    ) -> impl Iterator<
+        Item = &'a (
+            ModuleName,
+            Obligation<ModuleSym, ModuleBind, Id<ModuleType>>,
+        ),
+    > + 'a {
+        self.public
+            .obligations
             .modules
-            .outstanding(&self.definitions.modules)
+            .outstanding(&self.public.definitions.modules)
     }
 }
 
@@ -185,12 +283,15 @@ mod tests {
         let mut interner = StrInterner::default();
         let key = ValueName::new(interner.intern("x"));
         let mut definitions: Definitions<ValueName, ValueSym, ValueBind> = Definitions::new();
-        let mut obligations: Obligations<ValueName, Id<TypeScheme>> = Obligations::new();
+        let mut obligations: Obligations<ValueName, ValueSym, ValueBind, Id<TypeScheme>> =
+            Obligations::new();
 
         obligations.obligate(
             key,
             Obligation {
+                sym: ValueSym::new(),
                 loc: loc(),
+                site: (ModuleSym::new(), Id::new(0)),
                 declared: Id::new(0),
             },
         );

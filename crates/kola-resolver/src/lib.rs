@@ -17,6 +17,7 @@ pub mod surface;
 pub mod symbol;
 
 mod compose;
+mod resolve_members;
 
 pub mod prelude {
     pub use crate::{

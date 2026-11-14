@@ -3,6 +3,8 @@ use std::sync::Arc;
 use camino::Utf8PathBuf;
 use kola_interner::StrInterner;
 use kola_print::{PrintOptions, bumpalo::Bump};
+use kola_relations::TotalRelation;
+use kola_resolver::phase::ResolvedValue;
 use kola_resolver::prelude::resolve;
 use kola_span::{Report, SourceManager, io::MockFileSystem};
 use kola_syntax::lexer::try_tokenize;
@@ -67,7 +69,12 @@ fn same_module_forward_reference_resolves() {
     for name in ["a", "b", "main"] {
         let key = ValueName::new(interner.intern(name));
         assert!(
-            root.members.definitions.values.definition(key).is_some(),
+            root.members
+                .public
+                .definitions
+                .values
+                .definition(key)
+                .is_some(),
             "missing surface entry for {name}"
         );
     }
@@ -95,6 +102,7 @@ fn abstract_value_and_module_are_obligations() {
     let inner_key = ModuleName::new(interner.intern("inner"));
     let inner_def = root
         .members
+        .public
         .definitions
         .modules
         .definition(inner_key)
@@ -108,6 +116,7 @@ fn abstract_value_and_module_are_obligations() {
     assert!(
         inner
             .members
+            .public
             .definitions
             .values
             .definition(defined_key)
@@ -116,6 +125,7 @@ fn abstract_value_and_module_are_obligations() {
     assert!(
         inner
             .members
+            .public
             .definitions
             .values
             .definition(abstract_key)
@@ -124,6 +134,7 @@ fn abstract_value_and_module_are_obligations() {
     assert!(
         inner
             .members
+            .public
             .obligations
             .values
             .obligation(abstract_key)
@@ -149,6 +160,7 @@ fn using_supplies_only_outstanding_members() {
     let configured_key = ModuleName::new(interner.intern("configured"));
     let configured_sym = root
         .members
+        .public
         .definitions
         .modules
         .definition(configured_key)
@@ -163,6 +175,7 @@ fn using_supplies_only_outstanding_members() {
     assert!(
         configured
             .members
+            .public
             .definitions
             .values
             .definition(port)
@@ -171,6 +184,7 @@ fn using_supplies_only_outstanding_members() {
     assert!(
         configured
             .members
+            .public
             .definitions
             .values
             .definition(url)
@@ -179,6 +193,7 @@ fn using_supplies_only_outstanding_members() {
     assert!(
         configured
             .members
+            .public
             .definitions
             .values
             .definition(host)
@@ -187,6 +202,7 @@ fn using_supplies_only_outstanding_members() {
     assert!(
         configured
             .members
+            .public
             .obligations
             .values
             .obligation(port)
@@ -210,6 +226,7 @@ fn over_prefers_left_and_unions_both_sides() {
     let c_key = ModuleName::new(interner.intern("c"));
     let c_sym = root
         .members
+        .public
         .definitions
         .modules
         .definition(c_key)
@@ -220,7 +237,12 @@ fn over_prefers_left_and_unions_both_sides() {
     for name in ["x", "y", "z"] {
         let key = ValueName::new(interner.intern(name));
         assert!(
-            c.members.definitions.values.definition(key).is_some(),
+            c.members
+                .public
+                .definitions
+                .values
+                .definition(key)
+                .is_some(),
             "missing {name} in composed module"
         );
     }
@@ -243,6 +265,7 @@ fn with_unions_compatible_members() {
     let c_key = ModuleName::new(interner.intern("c"));
     let c_sym = root
         .members
+        .public
         .definitions
         .modules
         .definition(c_key)
@@ -253,7 +276,12 @@ fn with_unions_compatible_members() {
     for name in ["x", "y"] {
         let key = ValueName::new(interner.intern(name));
         assert!(
-            c.members.definitions.values.definition(key).is_some(),
+            c.members
+                .public
+                .definitions
+                .values
+                .definition(key)
+                .is_some(),
             "missing {name} in composed module"
         );
     }
@@ -267,6 +295,100 @@ fn with_rejects_competing_definitions() {
             module b = { x = 2 },
             module c = a with b,
             main = 1,
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn private_members_are_recorded_in_private_scope() {
+    let (db, mut interner) = resolve_source(
+        "{
+            module inner = {
+                private x = 1,
+                visible = 2,
+            },
+            main = 1,
+        }",
+    );
+
+    let root = db.module(db.root);
+    let inner_key = ModuleName::new(interner.intern("inner"));
+    let inner_sym = root
+        .members
+        .public
+        .definitions
+        .modules
+        .definition(inner_key)
+        .expect("missing inner module")
+        .sym;
+    let inner = db.module(inner_sym);
+    let private_key = ValueName::new(interner.intern("x"));
+    let visible_key = ValueName::new(interner.intern("visible"));
+
+    assert!(
+        inner
+            .members
+            .private
+            .values
+            .definition(private_key)
+            .is_some()
+    );
+    assert!(
+        inner
+            .members
+            .public
+            .definitions
+            .values
+            .definition(private_key)
+            .is_none()
+    );
+    assert!(
+        inner
+            .members
+            .public
+            .definitions
+            .values
+            .definition(visible_key)
+            .is_some()
+    );
+}
+
+#[test]
+fn qualified_member_resolves_to_target_symbol() {
+    let (db, _) = resolve_source(
+        "{
+            module inner = { x = 1 },
+            main = inner::x,
+        }",
+    );
+
+    let root = db.module(db.root);
+    let rows = root.module.nodes.qualified_exprs.rows().collect::<Vec<_>>();
+
+    assert_eq!(rows.len(), 1);
+    assert!(matches!(rows[0].1, ResolvedValue::Reference(_)));
+}
+
+#[test]
+fn missing_qualified_member_reports_during_resolution() {
+    let (_, _, report) = compile_source(
+        "{
+            module inner = { x = 1 },
+            main = inner::missing,
+        }",
+    );
+
+    assert!(!report.is_empty());
+}
+
+#[test]
+fn private_qualified_member_reports_during_resolution() {
+    let (_, _, report) = compile_source(
+        "{
+            module inner = { private x = 1 },
+            main = inner::x,
         }",
     );
 

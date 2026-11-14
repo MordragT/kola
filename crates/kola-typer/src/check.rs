@@ -89,6 +89,10 @@ pub fn type_check(
     let mut type_annotations = TypeAnnotations::new();
 
     for view in db.all_modules() {
+        if view.is_composed() {
+            continue;
+        }
+
         let mut subs = Substitution::empty(); // TODO better if this is bind local ?
         let mut module_annotations = TypedNodes::new();
         let mut module_env = TypeEnv::new();
@@ -103,8 +107,6 @@ pub fn type_check(
                 tree,
                 &module_env,
                 &global_env,
-                &db.modules,
-                &view.defs,
                 &view.module.nodes,
                 &db.entry_points,
                 &mut constraints,
@@ -150,8 +152,6 @@ pub fn type_check(
                 tree,
                 &module_env,
                 &global_env,
-                &db.modules,
-                &view.defs,
                 &view.module.nodes,
                 &db.entry_points,
                 &mut constraints,

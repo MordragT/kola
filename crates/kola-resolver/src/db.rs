@@ -137,8 +137,12 @@ impl Db {
 // ── helpers ──
 
 impl ModuleView<'_> {
+    pub fn is_composed(&self) -> bool {
+        self.module.is_composed
+    }
+
     pub fn lookup(&self, name: impl Into<node::AnyName>) -> Option<Binding<AnySym>> {
-        self.module.names.get(name)
+        self.members.get(name)
     }
 
     pub fn meta<T: 'static, M: 'static>(&self, id: Id<T>) -> &M

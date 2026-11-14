@@ -61,7 +61,7 @@ pub fn lookup_modules(
             // Safe to direct index because the macro-structure is fully resolved!
             let current_module = &modules[&current_sym];
 
-            if let Some(Binding { sym: next_sym, vis }) = current_module.names.get_module(*name) {
+            if let Some(Binding { sym: next_sym, vis }) = current_module.members.get_module(*name) {
                 // 3. Enforce export visibility rules
                 if vis == Vis::Private && current_sym != *source {
                     let (_, def_loc) = defs[next_sym];

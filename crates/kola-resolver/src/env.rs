@@ -2,7 +2,7 @@ use indexmap::IndexMap;
 use kola_span::Loc;
 use kola_tree::source::ModuleKey;
 
-use crate::{name::NameMap, phase::NodeMap, surface::ModuleMembers, symbol::ModuleSym};
+use crate::{phase::NodeMap, surface::ModuleMembers, symbol::ModuleSym};
 
 pub type ModuleMap = IndexMap<ModuleSym, ModuleBuilder>;
 
@@ -11,7 +11,7 @@ pub struct ModuleBuilder {
     pub loc: Loc,
     /// Which module tree this module's syntax lives in.
     pub key: ModuleKey,
-    pub names: NameMap,
+    pub is_composed: bool,
     pub nodes: NodeMap,
     pub members: ModuleMembers,
 }
@@ -21,7 +21,17 @@ impl ModuleBuilder {
         Self {
             loc,
             key,
-            names: NameMap::new(),
+            is_composed: false,
+            nodes: NodeMap::new(),
+            members: ModuleMembers::new(),
+        }
+    }
+
+    pub fn composed(loc: Loc, key: ModuleKey) -> Self {
+        Self {
+            loc,
+            key,
+            is_composed: true,
             nodes: NodeMap::new(),
             members: ModuleMembers::new(),
         }

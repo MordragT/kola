@@ -19,6 +19,7 @@ use crate::{
     env::ModuleMap,
     lookup::{Lookups, lookup_modules, order_module_types, order_types, order_values},
     print::ResolutionDecorator,
+    resolve_members::resolve_members,
     symbol::{FileMap, ModuleGraph, ModuleSym},
 };
 
@@ -115,6 +116,7 @@ pub fn resolve(
 
     let Lookups {
         modules: module_lookups,
+        members: member_lookups,
     } = lookups;
 
     compose(
@@ -148,6 +150,22 @@ pub fn resolve(
         &mut module_graph,
         report,
     );
+
+    if !report.is_empty() {
+        return Ok(Db {
+            root,
+            source_manager,
+            tree_map,
+            files,
+            modules,
+            defs,
+            module_graph,
+            entry_points,
+            ..Default::default()
+        });
+    }
+
+    resolve_members(&mut modules, &member_lookups, report);
 
     if !report.is_empty() {
         return Ok(Db {

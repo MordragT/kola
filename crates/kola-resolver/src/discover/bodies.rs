@@ -9,7 +9,7 @@ use kola_tree::{
 };
 
 use crate::{
-    lookup::{Lookups, ModuleLookup},
+    lookup::{Lookups, MemberLookup, ModuleLookup},
     phase::{NodeMap, ResolvedModuleType, ResolvedType, ResolvedValue},
     symbol::{ModuleTypeSym, TypeSym, ValueSym},
 };
@@ -133,7 +133,15 @@ impl<'a> Visitor<Loc> for BodyVisitor<'a> {
         if let Some(path) = path {
             // Module Type defined in another module - Just visit the module path if it exists
             self.visit_module_path(path, tree)?;
-        } else if let Some(binding) = self.state.module.names.get_module_type(name) {
+
+            self.lookups.insert_member(MemberLookup::ModuleType {
+                id,
+                source: self.input.sym,
+                path,
+                name,
+                loc,
+            });
+        } else if let Some(binding) = self.state.module.members.get_module_type(name) {
             // Found a module type binding in the current module scope
             // which was defined before this reference to it (no forward reference)
 
@@ -363,13 +371,22 @@ impl<'a> Visitor<Loc> for BodyVisitor<'a> {
         let name = *source.get(tree);
 
         if let Some(path) = module_path {
-            // Just visit the module path if it exists
-            self.visit_module_path(path, tree)
+            self.visit_module_path(path, tree)?;
+
+            self.lookups.insert_member(MemberLookup::Value {
+                id,
+                source: self.input.sym,
+                path,
+                name,
+                loc: self.span(id),
+            });
+
+            ControlFlow::Continue(())
         } else if let Some(value_sym) = self.scopes.value.get(&name) {
             // Local binding will not create value bind cycle either
             self.insert_symbol(id, ResolvedValue::Reference(*value_sym));
             ControlFlow::Continue(())
-        } else if let Some(binding) = self.state.module.names.get_value(name) {
+        } else if let Some(binding) = self.state.module.members.get_value(name) {
             // Found a value binding in the current module scope
             // which was defined before this path expression (no forward reference)
 
@@ -426,9 +443,18 @@ impl<'a> Visitor<Loc> for BodyVisitor<'a> {
         let loc = self.span(id);
 
         if let Some(path) = path {
-            // Just visit the module path if it exists
-            self.visit_module_path(path, tree)
-        } else if let Some(binding) = self.state.module.names.get_type(name) {
+            self.visit_module_path(path, tree)?;
+
+            self.lookups.insert_member(MemberLookup::Type {
+                id,
+                source: self.input.sym,
+                path,
+                name,
+                loc,
+            });
+
+            ControlFlow::Continue(())
+        } else if let Some(binding) = self.state.module.members.get_type(name) {
             // Found a type binding in the current module scope
             // which was defined before this type path (no forward reference)
 

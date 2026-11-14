@@ -1,7 +1,7 @@
 # Resolver Architecture (v1 module system)
 
-**Status:** implemented through Phase C (composition); Phase D (orders, `Db`,
-and member resolution) is next.
+**Status:** implemented through Phase C, `resolve_members`, and `NameMap`
+removal; Phase D still has orders/`Db`/`DefMap` work.
 **Depends on:** `design/module_system_v1_spec.md` (normative semantics);
 the AST/grammar increment has landed.
 
@@ -29,12 +29,12 @@ Where the implementation is still transitional, it says so explicitly.
   `Collector` and `BodyVisitor`; only genuinely global accumulators are borrowed.
 - `env::Module` became `ModuleBuilder`, a transient discovery/build row.
 - Unqualified lookup collapse:
-  - unqualified names resolve from local scopes, the module's pre-collected
-    `NameMap`, or builtins;
+  - unqualified names resolve from local scopes, the module's member scope, or
+    builtins;
   - anything else is an immediate discovery diagnostic;
   - `ValueLookup`/`TypeLookup`/`TypeAnnotLookup`/`ModuleTypeLookup`/
     `ModuleTypeAnnotLookup` are deleted;
-  - `Lookups` contains only module-path queries;
+  - `Lookups` contains module-path and member-resolution queries;
   - value/type/module-type lookups are now only topological-order builders
     (`order_values`, `order_types`, `order_module_types`).
 - `elaborate/` is deleted. Supported module forms are imports, inline bodies,
@@ -47,12 +47,24 @@ Where the implementation is still transitional, it says so explicitly.
     composed module's `ModuleMembers`;
   - `with` conflicts on distinct origins, `over` prefers the left, and `using`
     supplies outstanding members from the right;
-  - composed modules get populated `NameMap`s so path lookup can traverse them.
+  - composed modules get their public members from the composed
+    `ModuleMembers`; path lookup reads those tables directly.
+- Qualified member resolution is implemented:
+  - discovery records `MemberLookup` jobs for qualified values/types/module
+    types;
+  - after `lookup_modules`, `resolve_members` reads the target `ModuleSym` and
+    looks the member up in the target's public `ModuleDefinitions`;
+  - it writes `ResolvedValue`/`ResolvedType`/`ResolvedModuleType` and reports
+    missing/private members;
+  - the typer consumes those resolved symbols instead of module member tables
+    for qualified references.
 - Typed surfaces:
-  - `Definition<S, B>`, `Obligation<D>`;
-  - `Definitions<K, S, B>` and `Obligations<K, D>` (sorted tables);
-  - `ModuleMembers` split into `ModuleDefinitions` and `ModuleObligations`;
-  - no phantom `D = ()` for namespaces without obligations.
+  - `Definition<S, B>`, `Obligation<S, B, D>`;
+  - `Definitions<K, S, B>` and `Obligations<K, S, B, D>` (sorted tables);
+  - `ModuleMembers { public: ModuleScope, private: ModuleDefinitions }`;
+  - obligations carry their own symbol and source site;
+  - private definitions live in the private scope; there are no private
+    obligations.
 - Relational metadata:
   - `MaybeVec` (dense slots with occupied-only iteration) for partially
     populated metadata;
@@ -64,12 +76,11 @@ Where the implementation is still transitional, it says so explicitly.
 
 **Next**
 
-- Add `resolve_members` against final `ModuleMembers`; remove `ModuleLookup`
-  and consumer dependence on `NameMap` (§3.7).
 - Redesign `Db`/`ModuleView`, carry `(sym, id)` in orders, remove `DefMap`
   (§3.8, Phase D).
 - Print from declaration sites and surface listings (§6).
 - Decide whether path aliases and `super` return.
+- Add type/module-type obligations when the parser exposes their abstract forms.
 - Replace the remaining `SideMap` metadata with `MaybeVec` where density
   warrants it, and remove the remaining unused imports / test warnings.
 
@@ -127,7 +138,7 @@ SourceTrees (one Tree per ModuleKey, from the parser)
         │            resolve qualified module paths (ModuleLookup)
         │            to ModuleSym + ResolvedModule
         ▼
-   [D] RESOLVE (planned)
+   [D] RESOLVE
         │            resolve qualified members against final ModuleMembers
         │            then per-module orders + module order
         ▼
@@ -230,8 +241,8 @@ struct ModuleState {
 
 The declaration half of the old visitor is gone. `collect` registers all
 top-level names and symbols; `bodies` visits only type schemes, module types,
-and expressions, resolving same-module names from the already-complete
-`NameMap`.
+and expressions, resolving same-module names from the already-complete member
+scope.
 
 `ModuleBuilder` is a transient build row:
 
@@ -239,13 +250,14 @@ and expressions, resolving same-module names from the already-complete
 pub struct ModuleBuilder {
     pub loc: Loc,
     pub key: ModuleKey,
-    pub names: NameMap,       // discovery-local resolution
-    pub nodes: NodeMap,       // local binder metadata
+    pub is_composed: bool,
+    pub nodes: NodeMap,
     pub members: ModuleMembers,
 }
 ```
 
-Private names stay in `NameMap`; the surface is public-only.
+Public names live in `members.public`; private names live in `members.private`.
+`NameMap` no longer exists.
 
 ### 3.5 Data model
 
@@ -270,25 +282,31 @@ pub struct Definition<S, B> {
     pub site: (ModuleSym, Id<B>),
 }
 
-pub struct Obligation<D> {
+pub struct Obligation<S, B, D> {
+    pub sym: S,
     pub loc: Loc,
+    pub site: (ModuleSym, Id<B>),
     pub declared: D,
 }
 ```
 
 There is no `Key` enum, no `AnySym`/`AnyId` in the surface, no `vis` field, and
-no `DefinitionBody`/`Forward` variant. Visibility is public-only; private support
-stays in `NameMap`. `using` copies a provider `Definition` rather than
-synthesizing a forwarder body, and `origin` supplies the conflict identity.
+no `DefinitionBody`/`Forward` variant. Public and private definitions are in
+separate scopes. `using` copies a provider `Definition` rather than synthesizing
+a forwarder body, and `origin` supplies the conflict identity.
 
 #### Definitions and obligations
 
-The public surface is split by role, and each role has a symmetric sorted table
-per namespace. Only values and modules can be abstract, so only those two
-namespaces have an obligation table:
+The module has a public scope and a private definition scope. Only values and
+modules can be abstract, so only those two namespaces have an obligation table:
 
 ```rust
 pub struct ModuleMembers {
+    pub public: ModuleScope,
+    pub private: ModuleDefinitions,
+}
+
+pub struct ModuleScope {
     pub definitions: ModuleDefinitions,
     pub obligations: ModuleObligations,
 }
@@ -301,28 +319,32 @@ pub struct ModuleDefinitions {
 }
 
 pub struct ModuleObligations {
-    pub values: Obligations<ValueName, Id<TypeScheme>>,
-    pub modules: Obligations<ModuleName, Id<ModuleType>>,
+    pub values: Obligations<ValueName, ValueSym, ValueBind, Id<TypeScheme>>,
+    pub modules: Obligations<ModuleName, ModuleSym, ModuleBind, Id<ModuleType>>,
 }
 
 pub struct Definitions<K, S, B> {
     pub entries: Vec<(K, Definition<S, B>)>,
 }
 
-pub struct Obligations<K, D> {
-    pub entries: Vec<(K, Obligation<D>)>,
+pub struct Obligations<K, S, B, D> {
+    pub entries: Vec<(K, Obligation<S, B, D>)>,
 }
 ```
 
-- `Definitions` is a sorted, deduplicated table of public definitions.
-- `Obligations` is the same shape for abstract declarations.
+- `Definitions` is a sorted, deduplicated table of definitions.
+- `Obligations` is the same shape for abstract declarations and carries the
+  abstract symbol and its source site.
 - `Outstanding` is per namespace: `obligations \ definitions`;
   `ModuleMembers::outstanding_values()` and `outstanding_modules()` expose it.
-- Compose merges `definitions` per namespace and unions `obligations`.
+- Compose merges `public.definitions` per namespace and unions
+  `public.obligations`; composed results have no private scope.
 - `using` copies definitions but keeps obligations for the typer’s check.
 - Entry-point completeness checks both outstanding value and module keys.
-- There is no combined definitions/obligations table and no phantom `D` for
-  namespaces that cannot be abstract.
+- Private definitions are lexical and are never composed. There are no private
+  obligations in v1; private type aliases remain out of scope.
+- Type and module-type obligation tables are added when the parser exposes their
+  abstract forms; the model is namespace-generic.
 
 #### Sorted vectors
 
@@ -352,8 +374,8 @@ fn compose_using(lhs: &ModuleMembers, rhs: &ModuleMembers) -> ModuleMembers;
 
 Discovery allocates one `ModuleSym` and one `ComposeJob` per merge expression.
 Compose resolves each job recursively (so nested merges and composed operand
-paths work), fills the module's `ModuleMembers`, and populates the composed
-module's `NameMap` for later path lookup.
+paths work), fills the module's `ModuleMembers`, and leaves its public scope
+available for later path lookup.
 
 | operation | definitions | obligations |
 | --- | --- | --- |
@@ -395,27 +417,24 @@ that split is transitional.
 
 **Step 2: member** (`x` in the target module).
 
-- Today the typer reads `modules[target].names.get_value(x)` and the lowerer
-  emits a module record access by label. This works only because source modules
-  have a `NameMap`; composed modules will not.
-- Target: a resolver `resolve_members` pass, after compose:
-  - walk `QualifiedExpr` / `QualifiedType` / `QualifiedModuleType`;
-  - read the resolved `ModuleSym` from the path;
-  - look up the member in
-    `target.members.definitions.values/types/module_types`;
-  - write `ResolvedValue::Reference` / `ResolvedType::Reference` /
-    `ResolvedModuleType`;
-  - add the value/type graph dependency;
-  - report “not exported” when the key is absent from the public surface.
-- Then typer/lowerer consume resolved symbols uniformly, `NameMap` becomes
-  discovery-only, and `ModuleLookup`/`Lookups` can be removed.
+- `resolve_members` runs after `lookup_modules` and resolves each recorded
+  `MemberLookup` against the target's public `ModuleDefinitions`:
+  - values → `ResolvedValue::Reference`;
+  - types → `ResolvedType::Reference`;
+  - module types → `ResolvedModuleType`.
+- Missing or private members are reported by the resolver; the typer no longer
+  looks them up in module member tables.
+- The lowerer still emits module-record access from the resolved module symbol;
+  it does not need a separate member lookup.
+- Path and member lookups read `ModuleMembers` directly; `NameMap` no longer
+  exists.
 
 Visibility caveat:
 
-- surfaces are public-only, which is correct for cross-module access;
-- a module may legally reference its own private submodule by path, so path step
-  1 may need `NameMap` for same-module private module names;
-- member step 2 is public-surface based; private members are not accessible
+- cross-module access uses the public scope;
+- a module may legally reference its own private submodule by path, so path
+  resolution consults `members.private.modules`;
+- member resolution uses the public scope; private members are not accessible
   through qualified paths.
 
 ### 3.8 Module abstractions and `Db`
@@ -435,8 +454,8 @@ Target:
 - `Db` should become the relation-storage context: per-module `nodes`, `members`,
   orders, and identity/tree mapping as columns.
 - `ModuleBuilder` is not a long-lived abstraction; after discovery, its data is
-  decomposed into `Db` columns and its `NameMap` can be dropped once path/member
-  resolution no longer needs it.
+  decomposed into `Db` columns. Its member scope replaces the deleted
+  `NameMap`.
 - `ModuleSym` ids come from a shared generator across namespaces, so they are
   sparse globally. A dense `SideVec<ModuleSym, _>` would be mostly holes; use a
   sparse `SideMap` or give namespaces their own dense id spaces before choosing
@@ -515,15 +534,19 @@ map.
 - Nested inline bodies currently print as `moduleN` because `ModuleRef` prints
   its key; this is not a regression.
 - Composed modules have no tree; their members live in operand trees.
+- Composed modules are not rendered as separate trees. Their declaration site in
+  the parent tree is decorated with the resolved `ModuleSym` (`@ m5`), just like
+  values and types.
 
 ### 6.2 Target
 
 - Render from a declaration site, not always a tree root:
   `TreePrinter::render_subtree(id)` alongside `render(root_id())`.
 - A named module — composed or not — is its `ModuleBind` in the enclosing
-  module’s tree.
-- Composed modules get a **surface listing**, not syntax: iterate
-  `members.definitions` per namespace and print key + origin/site.
+  module’s tree; composed module declarations already show their resolved
+  `ModuleSym` through `ResolutionDecorator`.
+- Composed modules can later get a **surface listing**: iterate
+  `members.public.definitions` per namespace and print key + origin/site.
 - Nested inline body expansion remains a separate composite-address feature.
 
 `ModuleView` should expose a declaration site and the tree its syntax lives in;
@@ -550,8 +573,10 @@ Verification: workspace builds and existing examples resolve.
 - Value/module binds with a body are defined; typed binds without a body are
   obligations.
 - The typed surface shape is installed:
-  `ModuleMembers { definitions, obligations }`, with `Definitions` and
-  `Obligations` tables per namespace.
+  `ModuleMembers { public, private }`, with `Definitions` and `Obligations`
+  tables per namespace.
+- Private definitions are recorded in `members.private`; private obligations
+  are intentionally absent.
 
 ### Phase C — composition (done)
 
@@ -573,12 +598,13 @@ merge(lhs, op, rhs) -> compose_{with,over,using}
   leaves the provider's other fields behind.
 - `using` copies the provider's `Definition`, preserving `origin` for
   idempotence.
-- Composed module names are populated from their definitions so subsequent path
-  lookup can traverse them.
+- Composed module members are read directly from the composed public scope.
 - Path aliases and `super` remain unsupported.
 
 ### Phase D — orders, `Db`, `DefMap` removal
 
+- Qualified member resolution is implemented (`resolve_members`).
+- `NameMap` is removed; public/private `ModuleMembers` are the module scope.
 - Orders become `Vec<(Sym, Id<Bind>)>` so consumers iterate `(id, tree)`.
 - `Db` carries `SourceTrees`, `module_of`, per-module `nodes`/`members`, graphs
   and orders, entry points.
@@ -589,7 +615,6 @@ merge(lhs, op, rhs) -> compose_{with,over,using}
 ### Phase E — cleanup and consumers
 
 - Printing from declaration sites and surface listings.
-- `resolve_members` output consumed by typer/lowerer; `NameMap` discovery-only.
 - LS source ownership (`Source = ariadne::Source<&'static str>` currently forces
   leaking document text), shared interner/source manager.
 - Remove remaining dead imports and test warnings.
@@ -599,12 +624,15 @@ merge(lhs, op, rhs) -> compose_{with,over,using}
 Current typer/lowerer use:
 
 ```text
-db.all_modules()      db.modules        db.entry_points
-view.sym              view.module       view.defs
-view.members          view.tree_map      view.value_order / type_order
+db.all_modules()      db.entry_points
+view.sym              view.module       view.members
+view.tree_map         view.value_order  view.type_order
 view.value_node(sym)  view.type_node(sym)
 view.module.nodes
 ```
+
+Qualified members now arrive as `ResolvedValue`/`ResolvedType`; the typer no
+longer reads `view.defs` or `db.modules` for them.
 
 Mapping to the target:
 
@@ -663,14 +691,18 @@ Done:
 - [x] Typed `Definition`/`Obligation`/`Definitions`/`Obligations`/`ModuleMembers`.
 - [x] Split `ModuleMembers` into `definitions` and `obligations` tables.
 - [x] Compose `with`/`over`/`using`; allocate merge module symbols.
+- [x] Resolve qualified members against public `ModuleDefinitions`; typer uses
+      resolved symbols.
+- [x] Remove `NameMap`; public/private `ModuleMembers` are the module scope.
+- [x] Give obligations their own symbols and source sites.
 
 Next:
 
 - [ ] Decide path aliases/`super` return.
-- [ ] `resolve_members` against `ModuleMembers`; delete `ModuleLookup`/`Lookups`.
 - [ ] Orders carry `(sym, id)`; delete `DefMap`.
-- [ ] `Db` relation storage; remove `ModuleView`; `NameMap` discovery-only.
+- [ ] `Db` relation storage; remove `ModuleView`.
 - [ ] Printing from declaration sites / surface listings.
+- [ ] Add type/module-type obligations when their syntax lands.
 - [ ] LS source ownership and shared interner.
 - [ ] Remove dead imports and test warnings.
 
@@ -680,14 +712,16 @@ Next:
 
 - One `ModuleSym` per `ModuleKey`; one translation then a single key space.
 - Composition is a topological surface operation, not a job worklist.
-- Types/logic: public surfaces only; private names stay in `NameMap`.
+- Public and private definitions live in separate module scopes; private
+  obligations do not exist in v1.
 - Typed per-namespace tables; no `Key` enum or `AnySym`/`AnyId` in surfaces.
 - Top-level `definitions`/`obligations` split; only values/modules have
   obligations.
 - `using` copies definitions and relies on `origin`; no forwarder body.
 - Composed modules are views over `ModuleMembers`, not trees.
-- Cross-module member resolution belongs in the resolver against final surfaces,
-  not in typer/lowerer `NameMap` lookups.
+- Cross-module member resolution is implemented in the resolver against final
+  surfaces; the typer/lowerer do not consult a module name map for qualified
+  members.
 - `MaybeVec` for partially populated metadata; `RelationStorage`/`Merge`/
   `PartialRelationSet` derives; `Substitutable` in `kola-relations`.
 
@@ -711,15 +745,15 @@ Next:
 - **Discover** is two-stage: a top-level linear scan builds symbols, names,
   nodes, `ModuleMembers`, graphs, and entry points; a body visitor then resolves
   locals and same-module names with no forward-reference queue.
-- **Path lookup** is the remaining transitional pass; composed modules and
-  member resolution will replace it.
+- **Path lookup** resolves qualified module paths; **member resolution** then
+  resolves the selected member against the target's public `ModuleDefinitions`.
 - **Compose** is a set of per-namespace sorted-zip operations over typed
   surfaces, run once in topological order.
-- **Resolve** (target) resolves qualified members against final
-  `ModuleMembers`; typer/lowerer consume resolved symbols, not `NameMap`.
-- **Identity and output** no longer need `DefMap`: `Definition.site` carries the
-  source site, and orders will carry `(sym, id)`.
+- **Resolve** resolves qualified members against final `ModuleMembers`; the typer
+  consumes resolved symbols from the module scopes.
+- **Identity and output** will no longer need `DefMap`: `Definition.site` and
+  `Obligation.site` carry the source site, and orders will carry `(sym, id)`.
 - **Relational metadata** is `MaybeVec`-backed and derive-driven; queries read,
   the visitor writes.
-- **Printing** renders from declaration sites; composed modules get a surface
-  listing, not syntax.
+- **Printing** renders source modules from their trees; composed module
+  declarations show their resolved symbol through the resolution decorator.

@@ -51,10 +51,7 @@ impl Driver {
     }
 
     #[inline]
-    pub fn parse(
-        &mut self,
-        path: impl AsRef<Utf8Path>,
-    ) -> io::Result<(TreeMap, SourceManager)> {
+    pub fn parse(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<(TreeMap, SourceManager)> {
         self._parse(path, true)
     }
 
@@ -144,6 +141,10 @@ impl Driver {
         if print {
             // TODO provide a way to filter or select specific modules to print
             for view in db.all_modules() {
+                if view.is_composed() {
+                    continue;
+                }
+
                 let resolution_decorator = ResolutionDecorator(&view.module.nodes);
                 let decorators = Decorators::new().with(&resolution_decorator);
 
@@ -200,6 +201,10 @@ impl Driver {
 
         if print {
             for view in db.all_modules() {
+                if view.is_composed() {
+                    continue;
+                }
+
                 let Some(annots) = type_annotations.get(&view.sym) else {
                     continue;
                 };

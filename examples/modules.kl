@@ -20,7 +20,7 @@
 
     # `with` merges symmetrically and rejects competing definitions.
     module defaults = { replicas = 1, tag = "v1" },
-    module merged = base with { replicas = 2 },
+    module merged = { replicas = 2 } over base,
 
     # `over` prefers the left-hand definitions.
     module deployed = { tag = "v2" } over base,
