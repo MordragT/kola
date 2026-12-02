@@ -1,0 +1,17 @@
+[package]
+name = "kola-binder"
+version = "0.1.0"
+edition = "2024"
+description = "Source-level name binding for Kola"
+
+[dependencies]
+kola-relations.workspace = true
+kola-tree.workspace = true
+kola-interner.workspace = true
+kola-span.workspace = true
+kola-builtins.workspace = true
+kola-collections.workspace = true
+
+[dev-dependencies]
+camino.workspace = true
+kola-syntax.workspace = true

@@ -119,16 +119,16 @@ impl<T: Eq + Hash + Copy> DependencyGraph<T> {
         let mut stack = self.forward.keys().copied().collect::<Vec<_>>();
         let mut path = Vec::new();
 
-        while let Some(module) = stack.pop() {
-            match visited.get(&module) {
+        while let Some(item) = stack.pop() {
+            match visited.get(&item) {
                 VisitState::Unvisited => {
                     // Mark as visiting
-                    visited.insert(module, VisitState::Visiting);
-                    stack.push(module);
-                    path.push(module);
+                    visited.insert(item, VisitState::Visiting);
+                    stack.push(item);
+                    path.push(item);
 
                     // Visit dependencies
-                    for &dep in self.dependencies_of(module) {
+                    for &dep in self.dependencies_of(item) {
                         match visited.get(&dep) {
                             VisitState::Unvisited => {
                                 stack.push(dep);
@@ -144,8 +144,10 @@ impl<T: Eq + Hash + Copy> DependencyGraph<T> {
                     }
                 }
                 VisitState::Visiting => {
-                    visited.insert(module, VisitState::Visited);
-                    order.push(module);
+                    // A finished branch no longer belongs to the active cycle trace.
+                    path.pop();
+                    visited.insert(item, VisitState::Visited);
+                    order.push(item);
                 }
                 VisitState::Visited => {}
             }

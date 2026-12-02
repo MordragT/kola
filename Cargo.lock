@@ -863,6 +863,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kola-binder"
+version = "0.1.0"
+dependencies = [
+ "camino",
+ "kola-builtins",
+ "kola-collections",
+ "kola-interner",
+ "kola-relations",
+ "kola-span",
+ "kola-syntax",
+ "kola-tree",
+]
+
+[[package]]
 name = "kola-builtins"
 version = "0.1.0"
 dependencies = [
@@ -933,6 +947,19 @@ dependencies = [
  "kola-interner",
  "kola-print",
  "kola-utils",
+]
+
+[[package]]
+name = "kola-linker"
+version = "0.1.0"
+dependencies = [
+ "camino",
+ "kola-binder",
+ "kola-collections",
+ "kola-interner",
+ "kola-span",
+ "kola-syntax",
+ "kola-tree",
 ]
 
 [[package]]
