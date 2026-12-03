@@ -162,7 +162,7 @@ impl Visitor<Loc> for ModuleBinder<'_> {
     fn visit_module_expr(&mut self, id: Id<ModuleExpr>, tree: &Tree) -> Walk {
         if let ModuleExpr::Path(path) = *tree.get(id) {
             self.bind_path(path, tree, PathUse::Operand);
-            self.reads.push(ReferenceId::ModulePath(path));
+            self.reads.push(ReferenceId::Operand(id));
             ControlFlow::Continue(())
         } else {
             self.walk_module_expr(id, tree)

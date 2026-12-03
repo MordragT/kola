@@ -1,8 +1,19 @@
-//! Sketch of receiver-aware resolution over a bound Kola program.
+//! Receiver-aware resolution over a bound Kola program.
 //!
-//! [`Linker::receiver_of`] builds the public surface of a module expression.
-//! [`Linker::open`] interprets one declaration's reference list in that surface.
-//! [`Linker::resolve`] prepares contextual reads at whole-program checking roots.
+//! Linking runs in two phases, separated by a type boundary.
+//!
+//! 1. [`Linker::new`] builds the receiver of every module expression: literals,
+//!    aliases, and the compositions `with`, `over` and `using`. Each receiver has a
+//!    public [`Surface`] of winners and obligations. Construction is the only
+//!    phase that mutates, and it reports construction cycles.
+//! 2. Everything afterwards is a read-only query. [`Linker::open`] interprets one
+//!    declaration's reference list under a receiver, and [`Linker::resolve`] opens
+//!    the declarations that whole-program checking requires and orders their
+//!    dependencies.
+//!
+//! A receiver is the module a body is used in. Public references resolve against
+//! it, private references keep their lexical declaration, and qualified references
+//! are anchored to the module they name.
 
 mod open;
 mod receiver;
@@ -14,45 +25,64 @@ pub use receiver::{ExprSite, Receiver};
 pub use resolve::ResolvedProgram;
 pub use surface::{Member, Origin, Surface};
 
-use kola_binder::{BoundProgram, DeclarationSite, SourceSite};
+use kola_binder::{BoundProgram, DeclarationSite};
 use kola_span::SourceId;
-use kola_tree::node::{AnyName, ModulePath};
+use kola_tree::node::{AnyName, ModuleName};
 use receiver::Receivers;
 
-/// Structural failures represented in the executable portion of the sketch.
+/// Structural failures found while building receivers or opening declarations.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinkError {
+    // Construction.
     MissingFile(SourceId),
-    UnknownDeclaration(DeclarationSite),
-    UnknownReceiver(Receiver),
     Conflict(AnyName, Origin, Origin),
-    Incomplete(Receiver),
     MissingMember(Receiver, AnyName),
     InvalidModuleExpression,
     ModuleCycle(Vec<ExprSite>),
-    DependencyCycle(Vec<Definition>),
     RequiredModuleOperand(DeclarationSite),
     NoLexicalParent(Receiver),
+    /// A path stepped to the parent of a module that is only assumed, such as an
+    /// outstanding abstract submodule. An assumption has no lexical position.
+    ParentOfAssumption {
+        receiver: Receiver,
+        head: ModuleName,
+    },
+
+    // Opening and checking.
+    UnknownDeclaration(DeclarationSite),
+    UnknownReceiver(Receiver),
     ReceiverNotPrepared(ExprSite),
-    OperandNotPrepared(SourceSite<ModulePath>),
+    /// A qualified read named a member that has no winner in its receiver.
+    SelectsOutstanding {
+        site: DeclarationSite,
+        receiver: Receiver,
+        key: AnyName,
+    },
+    DependencyCycle(Vec<Definition>),
+
+    /// The program entry still has outstanding members.
+    Incomplete(Receiver),
 }
 
-/// Owns the bound syntax and the public surfaces constructed so far.
+/// Owns the bound syntax and the finished receivers.
 pub struct Linker {
     bound: BoundProgram,
     receivers: Receivers,
 }
 
 impl Linker {
-    /// Index literal surfaces. Module expressions are constructed on demand.
-    pub fn new(bound: BoundProgram) -> Self {
-        let receivers = Receivers::new(&bound);
-        Self { bound, receivers }
+    /// Build the receiver of every module expression in the program.
+    pub fn new(bound: BoundProgram) -> Result<Self, LinkError> {
+        let mut builder = Receivers::builder(&bound);
+        builder.build_all()?;
+        let receivers = builder.finish();
+        Ok(Self { bound, receivers })
     }
 
-    /// Construct the receiver for a module expression, reusing previously built receivers.
-    pub fn receiver_of(&mut self, site: ExprSite) -> Result<Receiver, LinkError> {
-        self.receivers.receiver_of(&self.bound, site)
+    /// The receiver a module expression denotes. Every expression was built by
+    /// [`Linker::new`], so this is a lookup.
+    pub fn receiver_of(&self, site: ExprSite) -> Result<Receiver, LinkError> {
+        self.receivers.prepared_receiver(site)
     }
 
     /// Access lexical bindings and recover the syntax of an occurrence or declaration.
@@ -60,7 +90,7 @@ impl Linker {
         &self.bound
     }
 
-    /// Read a previously constructed literal or composition.
+    /// Read the surface of a literal or composition.
     pub fn surface(&self, receiver: Receiver) -> Option<&Surface> {
         self.receivers.surface(receiver)
     }

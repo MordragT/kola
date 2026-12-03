@@ -6,9 +6,14 @@
 //! if profiling shows this cost matters.
 
 use crate::{LinkError, Receiver};
-use kola_binder::{DeclarationForm, DeclarationSite, Declarations, TreeId};
-use kola_tree::node::{AnyName, Vis};
-use std::collections::{BTreeMap, BTreeSet};
+use kola_binder::{
+    BoundProgram, DeclarationForm, DeclarationSite, Declarations, SourceSite, TreeId,
+};
+use kola_tree::node::{AnyName, Bind, ModuleBind, ModuleName, Vis};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Index,
+};
 
 /// The identity compared when two provisions meet under `with`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -90,29 +95,119 @@ impl Surface {
 
     /// Introduce one anchored forwarder per matched outstanding key. The caller
     /// checks the returned module origins before publishing this surface.
-    pub(crate) fn using(
-        &self,
-        provider: Receiver,
-        offered: &Self,
-    ) -> Result<(Self, Vec<Origin>), LinkError> {
-        if !offered.is_complete() {
-            return Err(LinkError::Incomplete(provider));
-        }
-
+    pub(crate) fn using(&self, provider: Receiver, offered: &Self) -> Self {
         let mut result = self.clone();
-        let mut modules = Vec::new();
+
         for (&key, member) in &mut result.0 {
             if member.winner.is_some() {
                 continue;
             }
 
-            if let Some(winner) = offered.member(key).and_then(|m| m.winner) {
-                if matches!(key, AnyName::Module(_)) {
-                    modules.push(winner);
-                }
+            if offered.member(key).is_some_and(|m| m.winner.is_some()) {
                 member.winner = Some(Origin::Forwarded { provider, key });
             }
         }
-        Ok((result, modules))
+        result
+    }
+}
+
+/// The public surface of every literal and composition built so far.
+#[derive(Debug, Default)]
+pub(crate) struct Surfaces(BTreeMap<Receiver, Surface>);
+
+impl Surfaces {
+    /// Build the surface of each bound literal. Compositions are added later with
+    /// [`Surfaces::insert`].
+    pub(crate) fn literals(bound: &BoundProgram) -> Self {
+        let mut table = BTreeMap::new();
+        for (tree, bindings) in bound.modules() {
+            table.insert(
+                Receiver::Literal(tree),
+                Surface::literal(tree, &bindings.declarations),
+            );
+        }
+        Self(table)
+    }
+
+    /// Publish the surface of a newly built composition.
+    pub(crate) fn insert(&mut self, receiver: Receiver, surface: Surface) {
+        self.0.insert(receiver, surface);
+    }
+
+    /// The surface of a receiver, or `None` for one this table never produced.
+    /// Use this at API boundaries that accept arbitrary receivers.
+    pub(crate) fn get(&self, receiver: Receiver) -> Option<&Surface> {
+        self.0.get(&receiver)
+    }
+
+    pub(crate) fn contains(&self, receiver: Receiver) -> bool {
+        self.0.contains_key(&receiver)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (Receiver, &Surface)> {
+        self.0
+            .iter()
+            .map(|(&receiver, surface)| (receiver, surface))
+    }
+
+    /// The origin currently winning `key` in `receiver`.
+    pub(crate) fn winner(&self, receiver: Receiver, key: AnyName) -> Result<Origin, LinkError> {
+        self[receiver]
+            .member(key)
+            .and_then(|member| member.winner)
+            .ok_or(LinkError::MissingMember(receiver, key))
+    }
+
+    /// Follow anchored forwarders until a written declaration supplies the origin.
+    ///
+    /// This terminates because a forwarder names a key that already had a winner in
+    /// its provider when the composition was built, and a provider is always
+    /// constructed before any composition that forwards from it. A chain therefore
+    /// moves strictly toward earlier receivers.
+    pub(crate) fn resolve_origin(&self, mut origin: Origin) -> Result<Origin, LinkError> {
+        while let Origin::Forwarded { provider, key } = origin {
+            origin = self.winner(provider, key)?;
+        }
+        Ok(origin)
+    }
+
+    /// The module declaration supplying a module winner, after following forwarders.
+    pub(crate) fn module_declaration(
+        &self,
+        origin: Origin,
+    ) -> Result<SourceSite<ModuleBind>, LinkError> {
+        match self.resolve_origin(origin)? {
+            Origin::Written(site) => match site.node {
+                Bind::Module(node) => Ok(site.tree.site(node)),
+                _ => Err(LinkError::InvalidModuleExpression),
+            },
+            Origin::Forwarded { .. } => unreachable!("resolve_origin removes forwarders"),
+        }
+    }
+
+    /// The declaration of the public submodule `name` in `receiver`.
+    pub(crate) fn submodule_declaration(
+        &self,
+        receiver: Receiver,
+        name: ModuleName,
+    ) -> Result<SourceSite<ModuleBind>, LinkError> {
+        let origin = self.winner(receiver, AnyName::from(name))?;
+        self.module_declaration(origin)
+    }
+}
+
+/// Indexing asserts the invariant that every receiver in circulation has a surface.
+/// Receivers from outside the linker go through [`Surfaces::get`] instead.
+impl Index<Receiver> for Surfaces {
+    type Output = Surface;
+
+    fn index(&self, receiver: Receiver) -> &Surface {
+        self.0
+            .get(&receiver)
+            .expect("a receiver is only handed out after its surface exists")
     }
 }

@@ -5,8 +5,6 @@ use std::{
 
 use derive_more::Display;
 
-// TODO maybe error state ??
-
 #[derive(Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VisitState {
     Unvisited,

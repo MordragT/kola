@@ -62,6 +62,29 @@ pub enum ModuleHead {
     Super(TreeId),
 }
 
+/// A module expression classified by what it produces, with every node already
+/// addressed in its owning tree. This is the only place that knows how module
+/// expression nodes are laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundModuleExpr {
+    /// An inline module literal. It is its own tree.
+    Literal(TreeId),
+    /// The root of another loaded file. The file may be absent from the program;
+    /// use [`BoundProgram::root`] to find out.
+    Import(SourceId),
+    /// A module name or path. Its head is available via [`BoundProgram::path_head`].
+    Path(SourceSite<ModulePath>),
+    /// `lhs op rhs`. The merge site identifies the composition.
+    Merge {
+        site: SourceSite<ModuleMergeExpr>,
+        op: ModuleOp,
+        lhs: SourceSite<ModuleExpr>,
+        rhs: SourceSite<ModuleExpr>,
+    },
+    /// A syntax error that survived into the program.
+    Error,
+}
+
 /// A suffix step in a module path, classified in the tree where it was written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathSegment {
@@ -71,6 +94,11 @@ pub enum PathSegment {
 
 /// The path ID preserves every original segment and its location. Its bound
 /// head is available via [`ModuleBindings::module_path`].
+///
+/// The path is stored as a bare ID because it always lives in the same tree as the
+/// occurrence holding this selection, so the tree is recoverable from context. This
+/// differs from private and lexical bindings, which may point into an enclosing
+/// literal and therefore carry a full site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selection<N> {
     pub path: Id<ModulePath>,
@@ -275,7 +303,7 @@ pub enum ReferenceId {
     Value(Id<QualifiedExpr>),
     Type(Id<QualifiedType>),
     ModuleType(Id<QualifiedModuleType>),
-    ModulePath(Id<ModulePath>),
+    Operand(Id<ModuleExpr>),
 }
 
 /// Bookmarks into the module-wide binding tables, in visitor order. Each ID

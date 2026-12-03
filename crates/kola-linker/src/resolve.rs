@@ -1,49 +1,32 @@
 //! Whole-program structural checks and the handoff to downstream consumers.
 
 use crate::{
-    Definition, LinkError, Linker, Origin, Part, Receiver, Target, open::DeclarationParts,
-    receiver::Receivers,
+    Definition, LinkError, Linker, Origin, Part, Receiver, Target,
+    open::DeclarationParts,
+    receiver::{Root, Seed},
 };
 use kola_binder::{DeclarationSite, ReferenceId, TreeId};
 use kola_collections::DependencyGraph;
 use kola_span::SourceId;
-use kola_tree::node::{ModuleExpr, Vis};
+use kola_tree::node::Vis;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Reads from one part of a written declaration interpreted in a particular receiver.
 type ReadTable = BTreeMap<(DeclarationSite, Receiver, Part), Vec<(ReferenceId, Target)>>;
 
 impl Linker {
-    /// Construct named receivers, open the required declarations, and order their dependencies.
-    pub fn resolve(mut self, entry_file: SourceId) -> Result<ResolvedProgram, LinkError> {
-        let entry = Receivers::file_root(&self.bound, entry_file)?;
-        self.receivers.require_complete(entry)?;
+    /// Check the entry, open everything the receivers asked to be checked, and order
+    /// the resulting dependencies.
+    pub fn resolve(self, entry_file: SourceId) -> Result<ResolvedProgram, LinkError> {
+        let entry = Receiver::of_file(&self.bound, entry_file)?;
+        self.require_entry_complete(entry)?;
 
         let mut work = Checking::default();
-        for (&file, source) in self.bound.trees() {
-            work.source(&self, TreeId::new(file, source.root));
-        }
-
-        for (tree, bindings) in self.bound.modules() {
-            for header in bindings.declarations.modules.values() {
-                let Some(node) = self.bound.node(tree.site(header.declaration)).value else {
-                    continue;
-                };
-                let expr = tree.site(node);
-                let receiver = self.receivers.receiver_of(&self.bound, expr)?;
-                if let ModuleExpr::Body(body) = *self.bound.node(expr) {
-                    let literal = TreeId::new(tree.file, self.bound.tree(tree).get(body).0);
-                    work.source(&self, literal);
-                } else {
-                    work.surface(&self, receiver);
-                }
-            }
-        }
-
-        for receiver in self.receivers.external_roots() {
-            work.surface(&self, receiver);
+        for seed in self.receivers.seeds() {
+            work.seed(&self, seed);
         }
         work.open_all(&self)?;
+
         let order = work
             .dependencies
             .topological_sort()
@@ -56,13 +39,25 @@ impl Linker {
             order,
         })
     }
+
+    /// The program entry is the one place an open module is rejected outright.
+    fn require_entry_complete(&self, entry: Receiver) -> Result<(), LinkError> {
+        let surface = self.surface(entry).expect("a file root has a surface");
+        if surface.is_complete() {
+            Ok(())
+        } else {
+            Err(LinkError::Incomplete(entry))
+        }
+    }
 }
 
-/// Each origin is scheduled once per receiver. Dependency edges are recorded on every read,
-/// including reads whose target was already scheduled from another root.
+/// A worklist over `(origin, receiver)` definitions. Each is scheduled once, but a
+/// dependency edge is recorded on every read, including reads whose target was
+/// already scheduled from another root.
 #[derive(Default)]
 struct Checking {
-    surfaces: BTreeSet<Receiver>,
+    /// Members already expanded into their winner and obligations.
+    members: BTreeSet<Root>,
     scheduled: BTreeSet<Definition>,
     pending: Vec<Definition>,
     dependencies: DependencyGraph<Definition>,
@@ -70,7 +65,16 @@ struct Checking {
 }
 
 impl Checking {
-    /// Independently check private declarations of files and explicitly named literals.
+    fn seed(&mut self, linker: &Linker, seed: Seed) {
+        match seed {
+            Seed::Source(tree) => self.source(linker, tree),
+            Seed::Surface(receiver) => self.surface(linker, receiver),
+            Seed::Member(root) => self.member(linker, root),
+        }
+    }
+
+    /// Independently check a named literal: its effective surface and every private
+    /// declaration, including those nothing uses.
     fn source(&mut self, linker: &Linker, tree: TreeId) {
         let receiver = Receiver::Literal(tree);
         self.surface(linker, receiver);
@@ -85,28 +89,40 @@ impl Checking {
         }
     }
 
-    /// Seed effective winners and every retained obligation at a checking boundary.
+    /// A validation boundary: every member of the receiver's public surface.
     fn surface(&mut self, linker: &Linker, receiver: Receiver) {
-        if !self.surfaces.insert(receiver) {
-            return;
-        }
         let surface = linker
             .surface(receiver)
             .expect("checking root has a surface");
-        for (_, member) in surface.members() {
-            if let Some(origin) = member.winner {
-                self.schedule(Definition { origin, receiver });
-            }
-            for &site in &member.obligations {
-                self.schedule(Definition {
-                    origin: Origin::Written(site),
-                    receiver,
-                });
-            }
+        for (&key, _) in surface.members() {
+            self.member(linker, Root { receiver, key });
         }
     }
 
-    /// Enqueue an origin in this receiver on first discovery, including isolated graph nodes.
+    /// Seed the winner and every retained obligation of one public member.
+    fn member(&mut self, linker: &Linker, root: Root) {
+        if !self.members.insert(root) {
+            return;
+        }
+        let member = linker
+            .surface(root.receiver)
+            .and_then(|surface| surface.member(root.key))
+            .expect("a root names an existing member");
+        if let Some(origin) = member.winner {
+            self.schedule(Definition {
+                origin,
+                receiver: root.receiver,
+            });
+        }
+        for &site in &member.obligations {
+            self.schedule(Definition {
+                origin: Origin::Written(site),
+                receiver: root.receiver,
+            });
+        }
+    }
+
+    /// Enqueue a definition on first discovery, including isolated graph nodes.
     fn schedule(&mut self, definition: Definition) {
         if self.scheduled.insert(definition) {
             self.dependencies.add_node(definition);
@@ -120,25 +136,24 @@ impl Checking {
         self.schedule(to);
     }
 
-    /// Drain contextual uses. Standalone operand reads describe module construction;
-    /// their target's mere existence does not introduce another effective checking root.
+    /// Drain the worklist. Operand reads describe module construction, so their
+    /// targets are never scheduled from here.
     fn open_all(&mut self, linker: &Linker) -> Result<(), LinkError> {
         while let Some(definition) = self.pending.pop() {
             match definition.origin {
                 Origin::Written(site) => {
                     for part in linker.bound.written_parts(site) {
-                        let reads = linker.open_with_boundaries(
-                            site,
-                            definition.receiver,
-                            part,
-                            &mut |boundary| self.surface(linker, boundary),
-                        )?;
-                        for (_, target) in &reads {
+                        let opened = linker.open_part(site, definition.receiver, part)?;
+                        for root in opened.roots {
+                            self.member(linker, root);
+                        }
+                        for (_, target) in &opened.reads {
                             if let Target::Definition(target) = target {
                                 self.dependency(definition, *target);
                             }
                         }
-                        self.reads.insert((site, definition.receiver, part), reads);
+                        self.reads
+                            .insert((site, definition.receiver, part), opened.reads);
                     }
                 }
                 Origin::Forwarded { provider, key } => {

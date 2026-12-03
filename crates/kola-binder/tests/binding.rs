@@ -343,7 +343,7 @@ fn reference_lists_follow_declaration_and_annotation_boundaries() {
     ));
     assert!(matches!(
         alias.implementation.as_slice(),
-        [ReferenceId::ModulePath(_)]
+        [ReferenceId::Operand(_)]
     ));
     assert!(
         reads(Bind::Module(module.declarations.modules[&api].declaration))
