@@ -51,7 +51,7 @@ use kola_types::types::{
 };
 use kola_utils::as_variant;
 
-use crate::phase::TypedNodes;
+use crate::nodes::TypedNodes;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ExhaustError {

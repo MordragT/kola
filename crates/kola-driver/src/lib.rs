@@ -22,7 +22,7 @@ use kola_tree::{
     source::TreeMap,
 };
 use kola_typer::{
-    check::{TypeCheckOutput, type_check},
+    driver::{TypeCheckOutput, type_check},
     print::TypeDecorator,
 };
 
@@ -196,7 +196,7 @@ impl Driver {
         );
 
         let TypeCheckOutput {
-            type_annotations, ..
+            typed_program, ..
         } = &type_check_output;
 
         if print {
@@ -205,7 +205,7 @@ impl Driver {
                     continue;
                 }
 
-                let Some(annots) = type_annotations.get(&view.sym()) else {
+                let Some(annots) = typed_program.get(&view.sym()) else {
                     continue;
                 };
 

@@ -121,6 +121,19 @@ impl Linker {
         self.receivers.surface(receiver)
     }
 
+    /// A checked forwarder always names a public winner in its saved provider receiver.
+    pub fn forward_target(&self, provider: Receiver, key: AnyName) -> Definition {
+        let origin = self
+            .surface(provider)
+            .and_then(|surface| surface.member(key))
+            .and_then(|member| member.winner)
+            .expect("generated forwarder has a provider winner");
+        Definition {
+            origin,
+            receiver: provider,
+        }
+    }
+
     /// Check the entry, open everything the receivers asked to be checked, and order
     /// the resulting dependencies.
     pub fn resolve(self, entry_file: SourceId) -> Result<ResolvedProgram, LinkError> {

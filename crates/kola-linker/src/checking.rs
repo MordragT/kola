@@ -216,9 +216,7 @@ impl Checking {
                     }
                 }
                 Origin::Forwarded { provider, key } => {
-                    let Target::Definition(target) = linker.lookup(provider, key)? else {
-                        unreachable!("a generated forwarder selects a provider winner");
-                    };
+                    let target = linker.forward_target(provider, key);
                     self.demand(
                         linker,
                         Demand {

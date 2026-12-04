@@ -2,7 +2,7 @@ use kola_print::prelude::*;
 use kola_tree::{node::AnyId, prelude::PartialRelation, print::Decorator};
 use owo_colors::OwoColorize;
 
-use crate::phase::TypedNodes;
+use crate::nodes::TypedNodes;
 
 #[derive(Debug, Clone)]
 pub struct TypeDecorator<'a>(pub &'a TypedNodes);

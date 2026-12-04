@@ -1,11 +1,6 @@
-use std::collections::HashMap;
-
-use kola_resolver::symbol::ModuleSym;
 use kola_subst::Substitutable;
 use kola_tree::prelude::*;
 use kola_types::types;
-
-pub type TypeAnnotations = HashMap<ModuleSym, TypedNodes>;
 
 /// Type annotations produced by the type checker.
 #[derive(Debug, Clone, Default, RelationStorage, Merge, Substitutable)]

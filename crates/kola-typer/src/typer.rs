@@ -20,8 +20,8 @@ use kola_types::{
 use crate::{
     builtins::builtin_type,
     constraints::{Constraints, MergeKind},
+    nodes::TypedNodes,
     pattern_typer::PatternTyper,
-    phase::TypedNodes,
 };
 
 // https://blog.stimsina.com/post/implementing-a-hindley-milner-type-system-part-2

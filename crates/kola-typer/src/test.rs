@@ -7,7 +7,7 @@ use kola_subst::Substitutable;
 use kola_tree::prelude::*;
 use kola_types::{class::TypeClassEnv, env::TypeEnv, subst::Substitution};
 
-use crate::{constraints::Constraints, error::TypeErrors, phase::TypedNodes, typer::Typer};
+use crate::{constraints::Constraints, error::TypeErrors, nodes::TypedNodes, typer::Typer};
 
 pub fn mocked_source() -> SourceId {
     let mut interner = PathInterner::default();

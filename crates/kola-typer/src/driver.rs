@@ -36,11 +36,13 @@
 //!   simplicity while maintaining expressiveness through top-level polymorphism
 //!
 
+use std::collections::HashMap;
+
 use kola_builtins::BuiltinLexicon;
 use kola_interner::{StrInterner, ext::InternerExt};
 use kola_print::prelude::*;
 use kola_relations::Merge;
-use kola_resolver::{db::Db, print::ResolutionDecorator};
+use kola_resolver::{db::Db, print::ResolutionDecorator, symbol::ModuleSym};
 use kola_span::{IntoDiagnostic, Report};
 use kola_subst::Substitutable;
 use kola_tree::print::{Decorators, TreePrinter};
@@ -48,17 +50,20 @@ use kola_types::{class::TypeClassEnv, env::TypeEnv, subst::Substitution};
 use log::trace;
 
 use crate::{
-    analysis::exhaust_check_all,
     constraints::Constraints,
-    phase::{TypeAnnotations, TypedNodes},
+    exhaust::exhaust_check_all,
+    nodes::TypedNodes,
     print::TypeDecorator,
     typer::Typer,
 };
 
+/// The full typed artifact of a program: one [`TypedNodes`] per source module.
+pub type TypedProgram = HashMap<ModuleSym, TypedNodes>;
+
 #[derive(Debug, Clone, Default)]
 pub struct TypeCheckOutput {
     pub global_env: TypeEnv,
-    pub type_annotations: TypeAnnotations,
+    pub typed_program: TypedProgram,
 }
 
 /// Performs type checking on a collection of modules using constraint-based inference.
@@ -86,7 +91,7 @@ pub fn type_check(
 ) -> TypeCheckOutput {
     let mut global_env = TypeEnv::new();
     let mut class_env = TypeClassEnv::new();
-    let mut type_annotations = TypeAnnotations::new();
+    let mut typed_program = TypedProgram::new();
 
     for view in db.all_modules() {
         if view.is_composed() {
@@ -225,11 +230,11 @@ pub fn type_check(
             tree_printer.render(&tree.root_id(), print_options, arena)
         );
 
-        type_annotations.insert(view.sym(), module_annotations);
+        typed_program.insert(view.sym(), module_annotations);
     }
 
     TypeCheckOutput {
         global_env,
-        type_annotations,
+        typed_program,
     }
 }

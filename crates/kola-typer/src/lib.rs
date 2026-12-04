@@ -17,13 +17,13 @@
 //! https://github.com/miguel-nascimento/algorithm-j-rs/
 //! https://github.com/nwoeanhinnogaehr/algorithmw-rust/
 
-pub mod analysis;
 pub mod builtins;
-pub mod check;
 pub mod constraints;
+pub mod driver;
 pub mod error;
+pub mod exhaust;
+pub mod nodes;
 pub mod pattern_typer;
-pub mod phase;
 pub mod print;
 pub mod typer;
 pub mod unify;
@@ -33,8 +33,9 @@ mod test;
 
 pub mod prelude {
     pub use crate::constraints::{Constraint, Constraints};
+    pub use crate::driver::{TypeCheckOutput, TypedProgram};
     pub use crate::error::{TypeError, TypeErrors};
-    pub use crate::phase::{TypeAnnotations, TypedNodes};
+    pub use crate::nodes::TypedNodes;
     pub use crate::print::TypeDecorator;
     pub use crate::typer::Typer;
     pub use crate::unify::Unifiable;
