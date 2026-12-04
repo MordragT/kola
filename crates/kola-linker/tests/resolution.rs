@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{fixture, sibling};
+use common::{bind, fixture, sibling};
 use kola_binder::{DeclarationSite, ReferenceId, TreeId};
 use kola_linker::*;
 use kola_tree::node::*;
@@ -108,16 +108,7 @@ impl Example {
 /// Qualified reads work after constructing the named composition.
 #[test]
 fn open_selects_the_winning_backend() {
-    let (mut linker, example) = Example::parse();
-    assert_eq!(
-        linker.open(
-            example.main,
-            Receiver::Literal(example.entry),
-            Part::Implementation
-        ),
-        Err(LinkError::ReceiverNotPrepared(example.dev_expr))
-    );
-    linker.receiver_of(example.dev_expr).unwrap();
+    let (linker, example) = Example::parse();
     example.check(&linker, |site, receiver| {
         linker.open(site, receiver, Part::Implementation).unwrap()
     });
@@ -153,9 +144,9 @@ fn resolve_publishes_both_receivers() {
     }
 }
 
-/// Concrete selection checks the containing receiver even when the requested field has a winner.
+/// A qualified read can select a provided field from an open module. Private fields stay hidden.
 #[test]
-fn concrete_reads_check_public_visibility_and_completeness() {
+fn concrete_reads_select_public_winners_in_open_modules() {
     let (linker, scope, mut names) = fixture(
         "{
         module api = { module child = { n = 1, missing : Num }, private hidden = 1 },
@@ -178,11 +169,15 @@ fn concrete_reads_check_public_visibility_and_completeness() {
     };
     assert!(matches!(
         read(ValueName::new(names.intern("a"))),
-        Err(LinkError::Incomplete(_))
+        Ok(ref reads) if matches!(reads.as_slice(), [(_, Target::Definition(_))])
     ));
     assert!(matches!(
         read(ValueName::new(names.intern("b"))),
-        Err(LinkError::MissingMember(_, AnyName::Value(_)))
+        Err(LinkError::SelectsMissing {
+            at: At::Terminal(_),
+            key: AnyName::Value(_),
+            ..
+        })
     ));
 }
 
@@ -232,7 +227,7 @@ fn unused_provider_still_checks_its_winners() {
 /// An open library can publish a symbolic projection while still checking its contract reads.
 #[test]
 fn abstract_module_read_preserves_the_remaining_path() {
-    let (mut linker, scope, mut names) = fixture(
+    let (linker, scope, mut names) = fixture(
         "{ module app = { module api : { module io : { n : Num } }, read = api::io::n }, main = 0 }",
     );
     let app = sibling(&linker, scope, ModuleName::new(names.intern("app")));
@@ -308,4 +303,111 @@ fn scheduled_origins_open_their_written_parts() {
         program.reads[&(run, receiver, Part::Annotation)].as_slice(),
         [(ReferenceId::Type(_), _)]
     ));
+}
+
+/// Seeding the entry file exposes cycles even in a program without named modules.
+#[test]
+fn entry_file_checks_its_own_declarations() {
+    let (bound, entry, mut names) = bind("{ main = main }", &[]);
+    let main = bound.module(entry).unwrap().declarations.values
+        [&ValueName::new(names.intern("main"))]
+        .declaration;
+    let definition = Definition {
+        origin: Origin::Written(entry.site(Bind::Value(main))),
+        receiver: Receiver::Literal(entry),
+    };
+    let Err(LinkError::DependencyCycle(path)) = Linker::new(bound).unwrap().resolve(entry.file)
+    else {
+        panic!("expected entry-file cycle");
+    };
+    assert_eq!(path, [definition, definition]);
+}
+
+/// An unused import still contributes its private file-root declarations to checking.
+#[test]
+fn imported_file_checks_unused_private_declarations() {
+    let (bound, entry, mut names) = bind(
+        "{ module lib = import lib, main = 0 }",
+        &[("test/lib.kl", "{ private hidden = hidden }")],
+    );
+    let (tree, _) = bound
+        .modules()
+        .find(|(tree, _)| tree.file != entry.file)
+        .unwrap();
+    let hidden = bound.module(tree).unwrap().declarations.values
+        [&ValueName::new(names.intern("hidden"))]
+        .declaration;
+    let definition = Definition {
+        origin: Origin::Written(tree.site(Bind::Value(hidden))),
+        receiver: Receiver::Literal(tree),
+    };
+    let Err(LinkError::DependencyCycle(path)) = Linker::new(bound).unwrap().resolve(entry.file)
+    else {
+        panic!("expected private cycle in imported file");
+    };
+    assert_eq!(path, [definition, definition]);
+}
+
+/// Both the intermediate and final segments identify the outstanding key and the written use.
+#[test]
+fn qualified_reads_report_outstanding_segments() {
+    let (linker, api, mut names) = fixture(
+        "{ module api = { module child : { n : Num }, ready = 1, required : Num },
+           via = api::child::n, direct = api::ready + api::required }",
+    );
+    let receiver = linker.receiver_of(api).unwrap();
+    let site_for = |name| {
+        let header = &linker.bound().module(api.tree).unwrap().declarations.values[&name];
+        api.tree.site(Bind::Value(header.declaration))
+    };
+    let direct = site_for(ValueName::new(names.intern("direct")));
+    let reads = &linker
+        .bound()
+        .declaration_references(direct)
+        .unwrap()
+        .implementation;
+    let [_, second] = reads.as_slice() else {
+        panic!("expected two qualified reads")
+    };
+    assert_eq!(
+        linker.open(direct, Receiver::Literal(api.tree), Part::Implementation),
+        Err(LinkError::SelectsOutstanding {
+            at: At::Terminal(api.tree.site(*second)),
+            receiver,
+            key: ValueName::new(names.intern("required")).into(),
+        })
+    );
+
+    let via = site_for(ValueName::new(names.intern("via")));
+    let reads = &linker
+        .bound()
+        .declaration_references(via)
+        .unwrap()
+        .implementation;
+    let [ReferenceId::Value(id)] = reads.as_slice() else {
+        panic!("expected a qualified value")
+    };
+    let path = api
+        .tree
+        .site(linker.bound().node(api.tree.site(*id)).module_path.unwrap());
+    assert_eq!(
+        linker.open(via, Receiver::Literal(api.tree), Part::Implementation),
+        Err(LinkError::SelectsOutstanding {
+            at: At::Segment { path, index: 1 },
+            receiver,
+            key: ModuleName::new(names.intern("child")).into(),
+        })
+    );
+}
+
+/// A parent step cannot recover a lexical position after an abstract head.
+#[test]
+fn parent_of_abstract_module_reports_the_assumed_head() {
+    let (linker, expr, mut names) = fixture(
+        "{ module app = { module api : { module child : {} }, read = api::child::super::n } }",
+    );
+    let receiver = linker.receiver_of(expr).unwrap();
+    let head = ModuleName::new(names.intern("api"));
+    assert!(matches!(linker.resolve(expr.tree.file),
+        Err(error) if error == LinkError::ParentOfAssumption { receiver, head }));
 }

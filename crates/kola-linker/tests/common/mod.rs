@@ -1,55 +1,25 @@
-//! Shared parser and binder fixtures for linker integration tests.
+//! Shared fixtures for linker integration tests.
 
-use camino::Utf8PathBuf;
-use kola_binder::{Binder, TreeId};
+mod bind;
+pub use bind::bind;
+
 use kola_interner::StrInterner;
-use kola_linker::*;
-use kola_span::{Report, SourceManager, io::MockFileSystem};
-use kola_syntax::{
-    lexer::try_tokenize,
-    parser::{ParseInput, parse},
-};
-use kola_tree::{node::*, prelude::*};
-use std::sync::Arc;
+use kola_linker::{ExprSite, Linker};
+use kola_tree::node::ModuleName;
 
-/// Parse and bind one named module expression, returning its source address.
+/// Build a successful single-file fixture and locate its first named module expression.
 pub fn fixture(source: &str) -> (Linker, ExprSite, StrInterner) {
-    let path = Utf8PathBuf::from("test.kl");
-    let mut fs = MockFileSystem::new();
-    fs.add_file(path.clone(), source.to_owned());
-    let mut sources = SourceManager::new(Arc::new(fs));
-    let lexer = try_tokenize(&mut sources, &path).unwrap();
-    let file = lexer.root_id;
-    let mut names = StrInterner::default();
-    let mut report = Report::new();
-    let parsed = parse(
-        ParseInput::new(file, lexer.token_map[&file].clone(), &mut names),
-        &mut report,
-    );
-    assert!(report.is_empty(), "{report:?}");
-    let tree = parsed.tree.unwrap();
-    let root = tree.root;
-    let mut trees = TreeMap::new();
-    trees.insert(file, tree);
-    let bound = Binder::new(trees, &names).bind().unwrap();
+    let (bound, entry, names) = bind(source, &[]);
     let header = bound
-        .module(TreeId::new(file, root))
+        .module(entry)
         .unwrap()
         .declarations
         .modules
         .values()
         .next()
         .unwrap();
-    let node = bound.trees()[&file]
-        .root_tree()
-        .get(header.declaration)
-        .value
-        .unwrap();
-    (
-        Linker::new(bound),
-        TreeId::new(file, root).site(node),
-        names,
-    )
+    let expr = bound.module_value(entry.site(header.declaration)).unwrap();
+    (Linker::new(bound).unwrap(), expr, names)
 }
 
 /// Find a named sibling expression without relying on declaration or interning order.

@@ -2,14 +2,14 @@
 
 mod common;
 
-use common::{fixture, sibling};
+use common::{bind, fixture, sibling};
 use kola_linker::*;
 use kola_tree::node::*;
 /// The inherited private helper keeps its origin. Opening its public read
 /// selects a different declaration under the override, using the same occurrence ID.
 #[test]
 fn inherited_private_helper_carries_the_receiver() {
-    let (mut linker, expr, mut names) = fixture(
+    let (linker, expr, mut names) = fixture(
         "{
         module dev = { x = 2 } over { run = helper, private helper = x, x = 1 }
     }",
@@ -59,7 +59,7 @@ fn inherited_private_helper_carries_the_receiver() {
 /// Forwarding fills only outstanding consumer slots and preserves both contracts.
 #[test]
 fn using_keeps_contracts_and_points_at_the_provider() {
-    let (mut linker, expr, mut names) = fixture(
+    let (linker, expr, mut names) = fixture(
         "{
         module app = ({ x : Num } with { x : Num, y : Num }) using { x = 1, extra = 2 }
     }",
@@ -95,27 +95,29 @@ fn using_keeps_contracts_and_points_at_the_provider() {
     );
 }
 
-/// Structural failures arise while building a surface, including failure of an
-/// open provider even when the consumer has no outstanding slots.
+/// A conflicting union fails during construction, before a linker can answer queries.
 #[test]
-fn composition_reports_conflicts_and_incomplete_providers() {
-    let (mut linker, expr, _) = fixture("{ module bad = { x = 1 } with { x = 1 } }");
+fn construction_reports_conflicts() {
+    let (bound, _, _) = bind("{ module bad = { x = 1 } with { x = 1 } }", &[]);
     assert!(matches!(
-        linker.receiver_of(expr),
+        Linker::new(bound),
         Err(LinkError::Conflict(_, _, _))
     ));
+}
 
-    let (mut linker, expr, _) = fixture("{ module bad = {} using { x : Num } }");
-    assert!(matches!(
-        linker.receiver_of(expr),
-        Err(LinkError::Incomplete(_))
-    ));
+/// Unmatched requirements in the provider leave an empty consumer complete.
+#[test]
+fn using_accepts_an_open_provider() {
+    let (linker, expr, _) = fixture("{ module app = {} using { x : Num } }");
+    let receiver = linker.receiver_of(expr).unwrap();
+    assert_eq!(linker.surface(receiver).unwrap().members().count(), 0);
+    linker.resolve(expr.tree.file).unwrap();
 }
 
 /// Building a literal surface from headers preserves each namespace and its written form.
 #[test]
 fn literal_headers_distinguish_requirements_and_hide_private_names() {
-    let (mut linker, expr, mut names) = fixture(
+    let (linker, expr, mut names) = fixture(
         "{ module app = { backend = 1, module backend : S, module type S = { n : T },
                           type T = Num, private helper = 2 } }",
     );
@@ -144,7 +146,7 @@ fn literal_headers_distinguish_requirements_and_hide_private_names() {
 /// A diamond of aliases shares its receiver, including an independently memoized composition.
 #[test]
 fn aliases_share_receivers_and_prepared_operand_reads() {
-    let (mut linker, scope, mut names) = fixture(
+    let (linker, scope, mut names) = fixture(
         "{ module base = {}, module mix = base with {}, module left = mix,
            module right = mix, module app = left with right }",
     );
@@ -173,61 +175,92 @@ fn aliases_share_receivers_and_prepared_operand_reads() {
     assert!(matches!(reads.as_slice(), [(_, Target::Module(target))] if *target == mix_receiver));
 }
 
-/// Only the active loop appears in the error. Failed requests can be retried on the same linker.
+/// The construction error contains only the two aliases in the active cycle.
 #[test]
 fn alias_cycles_report_the_closed_path() {
-    let (mut linker, scope, mut names) =
-        fixture("{ module start = a, module a = b, module b = a, module independent = {} }");
-    let [start, a, b, independent] = ["start", "a", "b", "independent"]
-        .map(|name| sibling(&linker, scope, ModuleName::new(names.intern(name))));
-    assert_eq!(
-        linker.receiver_of(start),
-        Err(LinkError::ModuleCycle(vec![a, b, a]))
+    let (bound, entry, mut names) = bind(
+        "{ module start = a, module a = b, module b = a, module independent = {} }",
+        &[],
     );
-    assert!(linker.receiver_of(independent).is_ok());
-    assert_eq!(
-        linker.receiver_of(b),
-        Err(LinkError::ModuleCycle(vec![b, a, b]))
-    );
+    let [a, b] = ["a", "b"].map(|name| {
+        let header = &bound.module(entry).unwrap().declarations.modules
+            [&ModuleName::new(names.intern(name))];
+        bound.module_value(entry.site(header.declaration)).unwrap()
+    });
+    let Err(LinkError::ModuleCycle(path)) = Linker::new(bound) else {
+        panic!("expected alias cycle during construction");
+    };
+    assert!(path == [a, b, a] || path == [b, a, b], "{path:?}");
 }
 
-/// Open literals can supply operands. Selecting a child requires a complete containing receiver.
+/// Selecting a provided child works in an open literal and preserves its lexical parent.
 #[test]
-fn qualified_operands_check_each_selection_boundary() {
-    let (mut linker, scope, mut names) = fixture(
+fn qualified_operands_follow_child_and_lexical_parent() {
+    let (linker, scope, mut names) = fixture(
         "{ module base = { x : Num, module child = {} }, module alias = base,
-           module bad = alias::child, module ready = base with { x = 1 },
+           module child = alias::child, module ready = base with { x = 1 },
            module good = ready::child, module parent = ready::child::super }",
     );
-    let [base, alias, bad, good, parent] = ["base", "alias", "bad", "good", "parent"]
+    let [base, alias, child, good, parent] = ["base", "alias", "child", "good", "parent"]
         .map(|name| sibling(&linker, scope, ModuleName::new(names.intern(name))));
     let base_receiver = linker.receiver_of(base).unwrap();
     assert_eq!(linker.receiver_of(alias), Ok(base_receiver));
     assert_eq!(
-        linker.receiver_of(bad),
-        Err(LinkError::Incomplete(base_receiver))
+        linker.receiver_of(child).unwrap(),
+        linker.receiver_of(good).unwrap()
     );
-    assert!(linker.receiver_of(good).is_ok());
-    assert_eq!(
-        linker.receiver_of(parent),
-        Err(LinkError::Incomplete(base_receiver))
-    );
+    assert_eq!(linker.receiver_of(parent), Ok(base_receiver));
 }
 
-/// Selecting a forwarded module follows the anchored provider and checks the matched child.
+/// Selecting a forwarded module follows the anchored provider even when a matched child is open.
 #[test]
 fn module_operands_follow_anchored_forwarders() {
-    let (mut linker, scope, mut names) = fixture(
+    let (linker, scope, mut names) = fixture(
         "{ module needs = { module api : {} }, module provider = { module api = {} },
            module linked = needs using (needs using provider), module via = linked::api,
-           module original = provider::api, module bad = needs using { module api = { n : Num } } }"
+           module original = provider::api, module partial = needs using { module api = { n : Num } }, module child = partial::api }"
     );
-    let [via, original, bad] = ["via", "original", "bad"]
+    let [via, original, child] = ["via", "original", "child"]
         .map(|name| sibling(&linker, scope, ModuleName::new(names.intern(name))));
     let target = linker.receiver_of(original).unwrap();
     assert_eq!(linker.receiver_of(via), Ok(target));
-    assert!(matches!(
-        linker.receiver_of(bad),
-        Err(LinkError::Incomplete(_))
-    ));
+    let child = linker.receiver_of(child).unwrap();
+    let n = AnyName::Value(ValueName::new(names.intern("n")));
+    assert!(linker.surface(child).unwrap().outstanding().eq([n]));
+}
+
+/// Construction distinguishes an absent operand segment from one awaiting a provision.
+#[test]
+fn operand_errors_distinguish_outstanding_and_absent_members() {
+    for name in ["child", "absent"] {
+        let (bound, entry, mut names) = bind(
+            &format!(
+                "{{ module base = {{ module child : {{}} }}, module selected = base::{name} }}"
+            ),
+            &[],
+        );
+        let base = bound.module(entry).unwrap().declarations.modules
+            [&ModuleName::new(names.intern("base"))]
+            .declaration;
+        let expr = bound.module_value(entry.site(base)).unwrap();
+        let kola_binder::BoundModuleExpr::Literal(tree) = bound.module_expr(expr) else {
+            panic!("expected literal base");
+        };
+        let receiver = Receiver::Literal(tree);
+        let key = AnyName::Module(ModuleName::new(names.intern(name)));
+        let selected = bound.module(entry).unwrap().declarations.modules
+            [&ModuleName::new(names.intern("selected"))]
+            .declaration;
+        let operand = bound.module_value(entry.site(selected)).unwrap();
+        let kola_binder::BoundModuleExpr::Path(path) = bound.module_expr(operand) else {
+            panic!("expected a path operand");
+        };
+        let at = At::Segment { path, index: 1 };
+        let expected = if name == "child" {
+            LinkError::SelectsOutstanding { at, receiver, key }
+        } else {
+            LinkError::SelectsMissing { at, receiver, key }
+        };
+        assert_eq!(Linker::new(bound).err(), Some(expected));
+    }
 }

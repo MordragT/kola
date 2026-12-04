@@ -16,9 +16,9 @@ Three operations are supported:
 
 - `with` merges compatible modules symmetrically. It rejects two different public definitions of the same name, but matches abstract declarations with definitions.
 - `over` merges modules with **left-hand precedence** on competing public definitions. It also matches abstract declarations with definitions.
-- `using` selectively satisfies **currently outstanding** abstract members of the left module by constructing forwarding definitions that select corresponding members from a **complete** right-hand provider. It can be derived from `with` and qualified selection.
+- `using` selectively satisfies **currently outstanding** abstract members of the left module by constructing forwarding definitions that select corresponding members from the right-hand provider in its own receiver. It can be derived from `with` and qualified selection.
 
-Modules are compile-time constructs, not runtime objects. A module with outstanding abstract members cannot be selected from externally or materialized as a value. Abstract members may nevertheless be referenced symbolically *inside* an open module under their declared types/signatures. Resolution is name- and identity-aware but not type-aware; a later type checker validates open modules and final compositions.
+Modules are compile-time constructs, not runtime objects. A client may select a dependency-closed member from an open module. Modules have no value-level representation. Abstract members may nevertheless be referenced symbolically *inside* an open module under their declared types/signatures. Resolution is name- and identity-aware but not type-aware; a later type checker validates open modules and final compositions.
 
 # 2. Goals, invariants, and scope
 
@@ -48,7 +48,7 @@ Modules are compile-time constructs, not runtime objects. A module with outstand
 
 **I6 — No implicit type-directed resolution.** Operators match names within namespaces and preserve type constraints. They do not inspect type equality to choose definitions.
 
-**I7 — Compile-time modules.** Modules are not value-level records; only projections of complete modules are available to the term/type language.
+**I7 — Compile-time modules.** The term/type language can use closed public members selected from compile-time modules.
 
 ## 2.3 Four namespaces
 
@@ -261,7 +261,7 @@ For `over`, the left-preferential definition union is associative and idempotent
 
 Both have `∅` as a two-sided identity; `over` is **not** commutative. There is no general distributivity claim between `with` and `over`.
 
-These are **symbolic composition laws**. A named intermediate module can still be rejected for an independent type error or cycle. To avoid order-dependent false rejections, normalize an entire composition expression before checking its final effective definitions; separately check every named source module at its own declaration boundary.
+These are **symbolic composition laws**. Equal member maps can belong to distinct receivers. For example, using `p` and using `p with {}` in separate branches can introduce distinct forwarding origins for the same key. A named intermediate module can still be rejected for an independent type error or cycle. To avoid order-dependent false rejections, normalize an entire composition expression before checking its final effective definitions; separately check every named source module at its own declaration boundary.
 
 # 6. Private binding semantics
 
@@ -316,7 +316,7 @@ This avoids letting an overridden implementation leave an irrelevant private typ
 
 `A using B` examines the **currently outstanding** public keys of A, finds corresponding provisions of B, and introduces forwarding definitions for those keys only. It does **not** import B's public dependency closure or private implementation details.
 
-For v1, B must be a **complete** module in the ordinary selection sense. If B lacks a name required by A, the operation may be partial: the unmatched requirement remains outstanding in the result. Wrong-kind or wrong-type matches are validated by the later type checker.
+B undergoes ordinary open checking. Each checked forwarder requires its matched provider member to be closed under §8.1. If B lacks a name required by A, the operation may be partial: the unmatched requirement remains outstanding in the result. Wrong-kind or wrong-type matches are validated by the later type checker.
 
 ## 7.2 Definition
 
@@ -326,7 +326,7 @@ Let
 S = \mathrm{Outstanding}(A)\cap\mathrm{dom}(D_B).
 \]
 
-Define `Forward(S,B)` to be a synthetic module with one fresh public definition per key `k ∈ S`, whose body selects B's member in the appropriate namespace:
+Define `Forward(S,B)` to be a synthetic module with one public forwarding definition per key `k ∈ S`, whose body selects B's member in the appropriate namespace:
 
 \[
  D_{\mathrm{Forward}(S,B)}(k) = \mathrm{External}(B,k).
@@ -338,7 +338,7 @@ Then
 \boxed{A\ \mathrm{using}\ B\ \equiv\ A\ \mathrm{with}\ \mathrm{Forward}(S,B)}.
 \]
 
-`Outstanding` and `Forward` are **compiler-internal elaboration functions**, not user-accessible reflection APIs. Forwarders are public and virtual just like other provisions. Synthetic definitions have stable fresh identities attached to their elaborated expression.
+`Outstanding` and `Forward` are **compiler-internal elaboration functions**, not user-accessible reflection APIs. Forwarders are public and virtual just like other provisions. A forwarding origin is the pair of the resolved provider receiver and the namespace-qualified key. Aliases of the provider share that receiver. Independently written literals and compositions have distinct receiver identities, even when their public maps agree.
 
 ## 7.3 Example and binding boundary
 
@@ -373,7 +373,7 @@ module configured_again = app using changed_provider
 # configured_again::flags = ["-O0"].
 ```
 
-A new `optimization` introduced on top of `configured` would **not** change `defaults::flags`: the forwarder is intentionally anchored to the complete provider. To customize provider dependencies, compose the provider **before** using it.
+A new `optimization` introduced on top of `configured` would **not** change `defaults::flags`: the forwarder is intentionally anchored to the provider. To customize provider dependencies, compose the provider **before** using it.
 
 This is a semantic distinction between the operators, not a violation of late binding:
 
@@ -394,23 +394,24 @@ A second `using` sees the **residual** outstanding set, not the original syntax 
 
 ## 7.5 Other namespaces
 
-Forwarding is namespace-preserving. A required value forwards a value expression; an abstract type forwards an anchored type alias; an abstract submodule forwards a module selection; and module types follow their established signature rules. The resolver does not use type compatibility to decide which names match. For module-valued requirements, the selected provider submodule must itself be complete in v1.
+Forwarding is namespace-preserving. A required value forwards a value expression; an abstract type forwards an anchored type alias; an abstract submodule forwards a module selection; and module types follow their established signature rules. The resolver does not use type compatibility to decide which names match. For a module-valued requirement, selecting the provider member demands closure of its definition and retained contracts. Further selections from the supplied module are checked individually.
 
 # 8. Selection, lexical parents, and module boundaries
 
-## 8.1 External selection of a complete module
+## 8.1 External selection of a closed member
 
-For a named module M, external selection `M::x` is legal only if M has **no outstanding requirements** at the selected module boundary. This is deliberately a module-wide restriction, even if `x` itself does not depend on an outstanding requirement.
+A concrete selection `M::x` requires a public winner for `x` in the requested namespace. Its definition, its own annotation, and every retained contract on `x` must validate in `M`. Reaching an outstanding assumption or a symbolic projection through any of their transitive dependencies makes the selection illegal. This rule applies to values, types, modules, and module types. A demand on a module-valued member extends to its declaration and contracts. Its individual exports are subject to closure when selected.
 
 ```kl
-module incomplete = { port : Num, flags = ["-O2"] }
-# incomplete::flags  -- rejected: incomplete is open.
+module config = { port : Num, flags = ["-O2"], listen = port }
+# config::flags succeeds. Its definition and contracts are closed.
+# config::listen fails. The winner reads the outstanding config.port.
 
-module ready = incomplete with { port = 5000 }
-# ready::flags       -- permitted.
+module ready = config with { port = 5000 }
+# ready::listen succeeds in the receiver where port has a winner.
 ```
 
-Completeness does not freeze `ready.flags` or any other public member.
+Closure is checked in the selected receiver. Later composition may change both the winner and the meaning of its contracts.
 
 ## 8.2 Internal use of abstract members
 
@@ -423,7 +424,7 @@ module lib = {
 }
 ```
 
-This is not value-level selection of an external incomplete module. `backend::read` is an internal projection justified by the declared signature. It is checked under that assumption, and is evaluated only after a complete backend is supplied. Without this distinction, module-valued abstract requirements would be unusable.
+`backend::read` through an assumed head is an internal projection justified by the declared signature. Open checking records the containing definition’s dependency on the assumption. Once a concrete backend is supplied, selection of its `read` follows §8.1. Without this distinction, module-valued abstract requirements would be unusable.
 
 ## 8.3 Named original module vs inherited definition
 
@@ -445,7 +446,7 @@ The compiler must represent anchored qualified references differently from ordin
 
 ## 8.4 `super` and acyclicity
 
-`super::x` denotes the **lexical parent** of an inline module, not the module below an override. In v1 it follows the conservative external-selection rule: the lexical parent must be complete for selected members to be evaluated, and module dependencies must form a directed acyclic graph. A parent may not depend on a child in a way that creates a cycle. A later relaxation could permit qualified selection from a dependency-closed subset of an open parent, but that is not part of v1.
+`super::x` denotes the **lexical parent** of an inline module, not the module below an override. Selecting a member of that parent follows §8.1. Module dependencies must remain acyclic. A parent step requires a lexical position, which an assumed module or a composition lacks.
 
 ## 8.5 Entry point and file-level modules
 
@@ -457,9 +458,9 @@ The root module of the program is subject to an additional completeness rule:
 \mathrm{Outstanding}(\text{root}) = \varnothing.
 \]
 
-Outstanding abstract members at the entry point are an error. Non-root modules may remain open. This is the only place where an open module is rejected outright rather than merely being unusable.
+Outstanding abstract members at the entry point are an error. Non-root modules may remain open. Only the entry file requires a complete surface regardless of which members are selected.
 
-The rule is stated for the entry point rather than for every module because §8.1's module-wide restriction already prevents an open module from being consumed. Combined with file-level modules, that restriction means a file declaring one abstract member is unselectable in its entirety, including for members that do not depend on that abstraction. If this proves too strict, the dependency-closure relaxation of §12.3.3 applies to selection only; the entry-point rule above is unaffected.
+An imported file may supply a closed member even when it declares an unrelated requirement. The entry file must additionally provide winners for all of its own public requirements.
 
 # 9. Type checking and validation
 
@@ -522,11 +523,11 @@ Reject strongly connected components that would introduce forbidden recursion; m
 2. **Bind source-local references.** Resolve private names to unique lexical IDs. Resolve ordinary public names to `Self(key)` only if declared or defined in the source module; encode qualified module references as anchored targets. Preserve `super` targets.
 3. **Build symbolic modules.** Initialize `Q`, `D`, and `H` for literals and previously named modules.
 4. **Evaluate module expressions symbolically.** `with` uses compatible union; `over` chooses left public definitions. Never force public expression evaluation during composition.
-5. **Elaborate `using`.** Confirm that the provider is complete; compute `Outstanding(left)`; construct fresh anchored forwarding definitions for the matching provider keys; merge via `with`.
+5. **Elaborate `using`.** Compute `Outstanding(left)`, construct provider-anchored forwarding definitions for the matching provider keys, and merge via `with`.
 6. **Normalize private reachability.** Retain the lexical private definitions needed by surviving public bodies, without changing their identities or their internal `Self` edges. Preserve `Q` regardless of reachability.
 7. **Check structural well-formedness.** Report unresolved public names as outstanding, ensure qualified selection rules hold, and check the static dependency graph for cycles at the appropriate module boundaries.
 8. **Type-check.** Check every named source module under abstract assumptions and every effective composed module under its final winning definitions. Verify all surviving concrete annotations and **all** abstract obligations.
-9. **Expose completed projections.** Permit external `M::x` only for complete, validated modules. Compile away module constructs; emit only the selected type/value-level definitions.
+9. **Expose closed members.** Require the selected winner and every retained obligation to validate and meet §8.1. Compile away module constructs; emit only the selected type/value-level definitions.
 
 Resolution can be implemented with immutable definition DAGs and shared symbol IDs; there is no requirement to copy or textual-rename every inherited body. The same origin definition may be instantiated under multiple receiver environments, so evaluation/type-check caches must include the receiver environment, not just the definition ID.
 
@@ -555,8 +556,10 @@ These are specification-level tests; the snippets are schematic and should be ad
 | `using` only outstanding | `A` already defines `x` | Provider does not replace `x` |
 | `using` ignores extras | Provider offers `x,y`; A needs `x` | `y` not exported by result |
 | `using` provider dependency | Forward `x = B::x` | Provider dependencies remain anchored to B |
-| `using` incomplete provider | B has outstanding member | Error in v1 |
-| External open selection | `Open::already_defined` | Error while Open remains incomplete |
+| `using` open provider | B has an outstanding key unrelated to a matched key | Allowed if the matched selection is closed and the provider validates |
+| Forwarding diamond | Two consumers forward the same key from aliases of one provider and meet under `with` | One winning origin, both consumer obligations retained |
+| External open selection | `Open::already_defined` | Allowed if the selected member validates and is closed |
+| Dependency in a retained contract | `x = []` satisfies `x : List T` under outstanding `T` | Open checking succeeds. External selection of `x` fails until `T` is supplied. |
 | Internal open assumption | `x : Num; y = x * 2` | Type-check under abstract `x` |
 | Concrete annotation replaced | B's `x : Num = 1`, A's `x = "hi"`; `A over B` | Allowed if no surviving Num obligation/use |
 | Abstract commitment retained | Abstract `x` used only by overwritten body | `x` still outstanding |
@@ -574,18 +577,17 @@ These are specification-level tests; the snippets are schematic and should be ad
 - Public-by-default definitions are virtual. Private value definitions are lexical and non-virtual but retain late-bound public references.
 - `with` is a partial commutative merge; `over` is left-biased and both satisfy matching abstract declarations.
 - An abstract declaration contributes a persistent type/signature obligation; a replaced concrete annotation does not.
-- `using` is defined as selective qualified forwarding from a complete provider, derived through `with`.
-- External module selection requires completeness; internal abstract references are checked symbolically against signatures.
+- `using` is defined as selective qualified forwarding from an independently checked provider, derived through `with`.
+- External selection requires closure of the selected member. Internal abstract references are checked symbolically under their contracts.
 - Type compatibility is decided after symbolic resolution, not during definition selection.
 - Private type aliases are omitted from v1.
 
 ## 12.2 Explicitly deferred or parser-level details
 
 - Exact surface spelling for abstract type/module/module-type declarations, without changing their abstract-member semantics.
-- Higher-order functors; using incomplete module-valued providers; propagating nested module requirements into enclosing scopes.
+- Higher-order functors and propagation of nested module requirements into enclosing scopes.
 - Interface ascription, sealing, public frozen definitions, optional default priorities, or making concrete annotations persistent override contracts. A future `seal`/signature-ascription operation should be **destructive** (hide non-signature members, shed requirements, optionally abstract type components), not merely a conformance check; non-destructive conformance does not solve the requirement-restriction problem noted in §12.3.1.
 - Renaming, hiding, restricting, and explicit public interface projection operators.
-- Partial selection from an open named module when the selected member's dependency closure is independently complete.
 - Optional private type abbreviations, and richer private nested-module syntax.
 - Diagnostic policy for `using` when a provider supplies none of the requested keys (warning vs no-op).
 
@@ -593,8 +595,7 @@ These are specification-level tests; the snippets are schematic and should be ad
 
 1. **Requirement persistence.** Explicit abstract declarations remain commitments even if the definition that uses them is overridden. This is algebraically clean but may motivate a later interface-restriction operator.
 2. **Anchoring in `using`.** The forwarded member remains virtual, yet its own provider dependencies do not rebind to the receiver. This is deliberate and should be taught clearly.
-3. **Coarse completeness.** Requiring an entire module to be complete for qualified external selection is simple, but can be stricter than necessary.
-4. **Open submodule signatures.** A future higher-order module system must define how nested requirements and virtual public definitions interact without weakening the v1 model.
+3. **Open submodule signatures.** A future higher-order module system must define how nested requirements and virtual public definitions interact without weakening the v1 model.
 
 # 13. Compact reference
 
@@ -606,7 +607,7 @@ These are specification-level tests; the snippets are schematic and should be ad
 | `A with B` | Symmetric compatible merge | Distinct overlapping definitions conflict | Yes |
 | `A over B` | Prefer A's public definitions | A wins; abstract declarations may be satisfied by either side | Yes |
 | `A using B` | Supply A's outstanding names from B | Forwarded `B::x` is anchored; forwarded x itself remains virtual | Yes, if some requirements remain |
-| `M::x` | Access completed named module | Anchored to M's own resolved environment | M must be complete |
+| `M::x` | Access a closed public member | Anchored to M's own resolved environment | Yes, for unrelated requirements |
 | `super::x` | Access lexical parent | Anchored to parent; subject to acyclic dependency rules | Parent selection must be valid |
 
-**Design principle:** *Public is virtual; private is lexical; abstract is missing; completeness permits selection; and qualification captures an independent module environment.*
+**Design principle:** *Public is virtual; private is lexical; abstract is missing; member closure permits selection; and qualification captures an independent module environment.*

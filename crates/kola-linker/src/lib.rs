@@ -15,16 +15,17 @@
 //! it, private references keep their lexical declaration, and qualified references
 //! are anchored to the module they name.
 
+mod checking;
 mod open;
 mod receiver;
-mod resolve;
 mod surface;
 
+pub use checking::OpenDependency;
 pub use open::{Definition, Part, Target};
-pub use receiver::{ExprSite, Receiver};
-pub use resolve::ResolvedProgram;
+pub use receiver::{At, ExprSite, Receiver, Root};
 pub use surface::{Member, Origin, Surface};
 
+use checking::{Checking, ReadTable};
 use kola_binder::{BoundProgram, DeclarationSite};
 use kola_span::SourceId;
 use kola_tree::node::{AnyName, ModuleName};
@@ -37,6 +38,8 @@ pub enum LinkError {
     MissingFile(SourceId),
     Conflict(AnyName, Origin, Origin),
     MissingMember(Receiver, AnyName),
+    /// A module path requires a winner for an existing public slot.
+    Outstanding(Receiver, AnyName),
     InvalidModuleExpression,
     ModuleCycle(Vec<ExprSite>),
     RequiredModuleOperand(DeclarationSite),
@@ -52,16 +55,39 @@ pub enum LinkError {
     UnknownDeclaration(DeclarationSite),
     UnknownReceiver(Receiver),
     ReceiverNotPrepared(ExprSite),
-    /// A qualified read named a member that has no winner in its receiver.
-    SelectsOutstanding {
-        site: DeclarationSite,
+    /// A selection named a key absent from the public surface.
+    SelectsMissing {
+        at: At,
         receiver: Receiver,
         key: AnyName,
+    },
+    /// A selection named a member that has no winner in its receiver.
+    SelectsOutstanding {
+        at: At,
+        receiver: Receiver,
+        key: AnyName,
+    },
+    /// The selected winner or a retained contract reaches an outstanding slot.
+    SelectsOpenMember {
+        at: At,
+        selected: Root,
+        cause: Box<OpenDependency>,
     },
     DependencyCycle(Vec<Definition>),
 
     /// The program entry still has outstanding members.
     Incomplete(Receiver),
+}
+
+impl LinkError {
+    /// Attach the selecting occurrence to an absent or outstanding member lookup.
+    fn at_selection(self, at: At) -> Self {
+        match self {
+            Self::MissingMember(receiver, key) => Self::SelectsMissing { at, receiver, key },
+            Self::Outstanding(receiver, key) => Self::SelectsOutstanding { at, receiver, key },
+            other => other,
+        }
+    }
 }
 
 /// Owns the bound syntax and the finished receivers.
@@ -94,4 +120,39 @@ impl Linker {
     pub fn surface(&self, receiver: Receiver) -> Option<&Surface> {
         self.receivers.surface(receiver)
     }
+
+    /// Check the entry, open everything the receivers asked to be checked, and order
+    /// the resulting dependencies.
+    pub fn resolve(self, entry_file: SourceId) -> Result<ResolvedProgram, LinkError> {
+        let entry = Receiver::of_file(&self.bound, entry_file)?;
+        self.require_entry_complete(entry)?;
+
+        let work = Checking::collect(&self)?;
+        let (reads, order) = work.finish(&self)?;
+
+        Ok(ResolvedProgram {
+            entry,
+            linker: self,
+            reads,
+            order,
+        })
+    }
+
+    /// The program entry is the one place an open module is rejected outright.
+    fn require_entry_complete(&self, entry: Receiver) -> Result<(), LinkError> {
+        let surface = self.surface(entry).expect("a file root has a surface");
+        if surface.is_complete() {
+            Ok(())
+        } else {
+            Err(LinkError::Incomplete(entry))
+        }
+    }
+}
+
+/// Prepared reads and dependency-first definition order for the requested entry file.
+pub struct ResolvedProgram {
+    pub entry: Receiver,
+    pub linker: Linker,
+    pub reads: ReadTable,
+    pub order: Vec<Definition>,
 }

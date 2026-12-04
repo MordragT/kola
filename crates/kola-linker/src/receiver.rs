@@ -29,12 +29,11 @@
 //! on what the selected member reaches, and that needs the dependency graph, so it
 //! is decided when bodies are opened.
 //!
-//! # Roots
+//! # Selection demands
 //!
-//! Selecting a member from a receiver records `(receiver, key)` as a root, meaning
-//! that member must be checked in that receiver. Parent steps, `super` heads and
-//! `using` providers record nothing themselves. A forwarder's definition reaches
-//! its provider member through a dependency edge when it is opened.
+//! Each concrete member step records its receiver, key, and written occurrence.
+//! A parent step only changes the receiver. A provider seeds ordinary surface
+//! checking. Checking a generated forwarder records a demand on its provider key.
 //!
 //! # Invariants and limits
 //!
@@ -49,11 +48,14 @@
 //! - Construction stops at the first error.
 
 use crate::{LinkError, Origin, Surface, surface::Surfaces};
-use kola_binder::{BoundModuleExpr, BoundProgram, ModuleHead, PathSegment, SourceSite, TreeId};
+use kola_binder::{
+    BoundModuleExpr, BoundProgram, ModuleHead, PathSegment, ReferenceId, SourceSite, TreeId,
+    TreeSite,
+};
 use kola_collections::{Begin, Memo};
 use kola_span::SourceId;
 use kola_tree::node::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// A module expression addressed in its defining file and literal.
 pub type ExprSite = SourceSite<ModuleExpr>;
@@ -98,7 +100,7 @@ fn declared_expr(
 
 /// A public member that must be checked in a receiver because something selected it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct Root {
+pub struct Root {
     pub receiver: Receiver,
     pub key: AnyName,
 }
@@ -112,7 +114,28 @@ impl Root {
     }
 }
 
-/// Something the checker must open, independent of any use.
+/// A selection whose target must be closed, together with the use that requires it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Demand {
+    pub root: Root,
+    pub at: At,
+}
+
+/// Written selections retain their syntax addresses. A generated selection identifies
+/// the forwarder by its key and the consumer receiver where it is being checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum At {
+    /// Index in the written module path, including its head at index zero.
+    Segment {
+        path: SourceSite<ModulePath>,
+        index: usize,
+    },
+    /// Qualified value, type, or module type occurrence containing the final name.
+    Terminal(TreeSite<ReferenceId>),
+    Forwarder(Root),
+}
+
+/// Work discovered during receiver construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Seed {
     /// A named literal or file: every declaration, including unused privates.
@@ -120,7 +143,7 @@ pub(super) enum Seed {
     /// A receiver whose whole effective surface is a validation boundary.
     Surface(Receiver),
     /// One member selected from a receiver.
-    Member(Root),
+    Selection(Demand),
 }
 
 /// Constructs the receiver of every module expression.
@@ -130,8 +153,6 @@ pub(super) struct ReceiversBuilder<'a> {
     bound: &'a BoundProgram,
     surfaces: Surfaces,
     memo: Memo<ExprSite, Receiver>,
-    /// Members selected through a path suffix.
-    roots: BTreeSet<Root>,
     seeds: Vec<Seed>,
 }
 
@@ -142,7 +163,6 @@ impl<'a> ReceiversBuilder<'a> {
             bound,
             surfaces: Surfaces::literals(bound),
             memo: Memo::new(),
-            roots: BTreeSet::new(),
             seeds: Vec::new(),
         }
     }
@@ -154,6 +174,15 @@ impl<'a> ReceiversBuilder<'a> {
         // via the Report
 
         let bound = self.bound;
+
+        // Every loaded file is an independent source boundary, whether it is the entry
+        // or only imported. Its own declarations, including unused privates, are checked here.
+        for &file in bound.trees().keys() {
+            if let Some(root) = bound.root(file) {
+                self.seeds.push(Seed::Source(root));
+            }
+        }
+
         for (tree, bindings) in bound.modules() {
             for header in bindings.declarations.modules.values() {
                 let Some(expr) = bound.module_value(tree.site(header.declaration)) else {
@@ -174,7 +203,6 @@ impl<'a> ReceiversBuilder<'a> {
         Receivers {
             surfaces: self.surfaces,
             resolved: self.memo.into_results(),
-            roots: self.roots,
             seeds: self.seeds,
         }
     }
@@ -238,8 +266,8 @@ impl<'a> ReceiversBuilder<'a> {
     fn operand(&mut self, path: SourceSite<ModulePath>) -> Result<Receiver, LinkError> {
         let bound = self.bound;
         let mut receiver = self.operand_head(path)?;
-        for segment in bound.path_suffix(path) {
-            receiver = self.step(receiver, segment)?;
+        for (index, segment) in (1..).zip(bound.path_suffix(path)) {
+            receiver = self.step(receiver, segment, At::Segment { path, index })?;
         }
         Ok(receiver)
     }
@@ -261,14 +289,25 @@ impl<'a> ReceiversBuilder<'a> {
     }
 
     /// One concrete step. A parent step only moves to the enclosing literal.
-    /// A member step selects from the receiver it leaves and records that member as a root.
-    fn step(&mut self, receiver: Receiver, segment: PathSegment) -> Result<Receiver, LinkError> {
+    /// A member step selects from the receiver it leaves and records the written step that selected it.
+    fn step(
+        &mut self,
+        receiver: Receiver,
+        segment: PathSegment,
+        at: At,
+    ) -> Result<Receiver, LinkError> {
         match segment {
             PathSegment::Parent => receiver.parent(self.bound),
             PathSegment::Member(name) => {
-                let decl = self.surfaces.submodule_declaration(receiver, name)?;
+                let decl = self
+                    .surfaces
+                    .submodule_declaration(receiver, name)
+                    .map_err(|error| error.at_selection(at))?;
                 let expr = declared_expr(self.bound, decl)?;
-                self.roots.insert(Root::new(receiver, name));
+                self.seeds.push(Seed::Selection(Demand {
+                    root: Root::new(receiver, name),
+                    at,
+                }));
                 self.receiver_of(expr)
             }
         }
@@ -280,7 +319,6 @@ pub(super) struct Receivers {
     surfaces: Surfaces,
     /// Receiver of every module expression built in phase 1.
     resolved: BTreeMap<ExprSite, Receiver>,
-    roots: BTreeSet<Root>,
     seeds: Vec<Seed>,
 }
 
@@ -294,16 +332,9 @@ impl Receivers {
         self.surfaces.get(receiver)
     }
 
-    /// Members selected while building module expressions, deduplicated and in key order.
-    pub(super) fn roots(&self) -> impl Iterator<Item = Root> + '_ {
-        self.roots.iter().copied()
-    }
-
+    /// Source and surface boundaries and individual selections discovered during construction.
     pub(super) fn seeds(&self) -> impl Iterator<Item = Seed> + '_ {
-        self.seeds
-            .iter()
-            .copied()
-            .chain(self.roots.iter().map(|&root| Seed::Member(root)))
+        self.seeds.iter().copied()
     }
 
     /// The receiver of an expression built in phase 1.

@@ -1,7 +1,7 @@
 //! Module for tracking dependencies between modules.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     fmt::{self, Debug, Display},
     hash::Hash,
 };
@@ -107,6 +107,31 @@ impl<T: Eq + Hash + Copy> DependencyGraph<T> {
 
         // Add reverse dependency
         self.reverse.entry(to).or_default().insert(from);
+    }
+
+    /// Everything that transitively depends on any of `sources`. Each reached item maps
+    /// to the dependency it was reached through, and sources map to `None`. Breadth-first,
+    /// so the recorded chain back to a source is a shortest one. Safe on cyclic graphs.
+    pub fn dependents_closure(
+        &self,
+        sources: impl IntoIterator<Item = T>,
+    ) -> HashMap<T, Option<T>> {
+        let mut reached = HashMap::new();
+        let mut queue = VecDeque::new();
+        for source in sources {
+            if reached.insert(source, None).is_none() {
+                queue.push_back(source);
+            }
+        }
+        while let Some(item) = queue.pop_front() {
+            for &dependent in self.dependents_of(item) {
+                if let Entry::Vacant(slot) = reached.entry(dependent) {
+                    slot.insert(Some(item));
+                    queue.push_back(dependent);
+                }
+            }
+        }
+        reached
     }
 
     /// Perform a topological sort of the modules

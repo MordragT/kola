@@ -156,10 +156,10 @@ impl Surfaces {
 
     /// The origin currently winning `key` in `receiver`.
     pub(crate) fn winner(&self, receiver: Receiver, key: AnyName) -> Result<Origin, LinkError> {
-        self[receiver]
+        let member = self[receiver]
             .member(key)
-            .and_then(|member| member.winner)
-            .ok_or(LinkError::MissingMember(receiver, key))
+            .ok_or(LinkError::MissingMember(receiver, key))?;
+        member.winner.ok_or(LinkError::Outstanding(receiver, key))
     }
 
     /// Follow anchored forwarders until a written declaration supplies the origin.

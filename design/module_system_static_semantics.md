@@ -54,7 +54,7 @@ The last row is a deliberate restriction. One polymorphic function could impleme
 
 **Submodule requirements.** For the first-order fragment with value and nested-module fields, interpret each required signature, then take the union of its promised fields by namespace and name. At an overlapping value field apply the value compatibility rule to all its contracts. At an overlapping submodule recurse on the family of field signatures. A conflict anywhere rejects the enclosing family. This structural rule for overlapping signatures is a draft choice. Extra public fields in a concrete implementation are permitted.
 
-For example, if `backend` owes one signature promising `read : Num` and another promising `name : Str`, its joint assumption supports both internal projections. An open body may use `backend::read` at `Num`. Projecting an unpromised field fails. Once `backend` has a winner, check its actual receiver against each signature and enforce completeness at concrete selection. This preserves the distinction between an internal assumption and an externally usable submodule.
+For example, if `backend` owes one signature promising `read : Num` and another promising `name : Str`, its joint assumption supports both internal projections. An open body may use `backend::read` at `Num`. Projecting an unpromised field fails. Once `backend` has a winner, check its actual receiver against each signature and demand closure of each concrete member selected. This preserves the distinction between an internal assumption and an externally usable submodule.
 
 A field type is interpreted where its signature is defined or inherited. For example, in a requirement `module backend : { read : T }`, a `T` bound to a public type of the enclosing library follows that library's effective receiver. Check the actual `read` in the supplied backend's receiver. A qualified signature selected from a provider retains its provider context. These rules let two sides refer to different types even if they spell them alike.
 
@@ -95,18 +95,28 @@ module linked = api using provider
 
 Changing the provider to `{ type T = Num, value : T = 3 }` makes the premise succeed. Another successful variant makes `api.T` abstract of kind `Type`. Then `using` supplies both keys, so the consumer's requirement on `value` refers to a forwarded alias of the provider's `Str`.
 
-This derivation holds under either forwarder identity policy discussed in the operational draft. Identity can decide whether a `with` merge succeeds. After it succeeds, even a shared forwarder must discharge every retained consumer obligation.
+Two branches forwarding the same provider key can share one winner under `with`. That winner must discharge every retained consumer obligation in the merged receiver.
 
 ## 5. Validation boundaries and guarantees
 
 For `valid(R, mode)`, apply the following checks at the [operational validation boundaries](module_system_operational_semantics.md#6-validation-and-external-observation).
 
-1. In **effective** mode, check every winning public definition and interpret every retained obligation, including unused obligations. Follow dependencies from bodies, annotations, and signatures, checking each reached private definition in its receiver. In **source** mode also check every declaration of the named source, including private bodies with no users. Loaded files and named compositions receive their own checks.
+1. In **effective** mode, check every winning public definition and interpret every retained obligation, including unused obligations. Follow dependencies from bodies, annotations, and signatures, checking each reached private definition in its receiver. In **source** mode also check every declaration of the named source, including private bodies with no users. In **member** mode for a selected key, start from its winner, its attached annotation, and every retained obligation at that key. Loaded files and named compositions receive their own checks.
 2. Require the contextual dependencies to be well founded under Kola's recursion rules. A public value forcing itself through a private helper fails. A cyclic type-alias expansion fails under the host alias rules. An anchored path back to a module that already depends on the selecting module fails the module dependency check. A symbolic lookup of an outstanding member ends at its assumption. Reading a requirement's type or signature can still introduce dependencies of its own.
-3. An anonymous composition embedded in a larger expression contributes the structural premises of its operators. Check the effective winners at the enclosing boundary. Giving the intermediate result its own module name makes its own contextual type errors and cycles observable. An external selection or a `using` provider also requires a valid, complete receiver. The entry file must be complete. Independently validated library files may remain open.
+3. An anonymous composition embedded in a larger expression contributes the structural premises of its operators. Check the effective winners at the enclosing boundary. Giving the intermediate result its own module name makes its own contextual type errors and cycles observable. A concrete selection requires a valid, closed member. Check the effective surface of a `using` provider under open checking and apply the selection rule to each checked forwarder. The entry file must be complete. Independently validated library files may remain open.
 
 For instance, start with two valid open sources, `a = { x : Num, y = x }` and `b = { y : Num, x = y }`. Within the named result of `{ x = 1 } over (a with b)`, the winning `y` reads the constant and both obligations are satisfied. Giving `a with b` its own name first rejects that intermediate boundary because its winning `x` and `y` depend on one another.
 
-**Client guarantee.** From `valid(R, effective)`, `out(R) = ∅`, and `D_R(k) = d`, a public value selection has the checked scheme of `⟨d,R⟩`. Every promised contract at `k` is satisfied. Public uses in private helpers retain the checked receiver, and anchored uses have separately validated targets. A later composition creates a new checking boundary. These premises justify exposing the selected definition to the host language. A proof that execution preserves its type would additionally require the host language's soundness theorem.
+**A closed body with an open contract.** Consider these schematic declarations using the v1 abstract-type syntax.
+
+```kl
+module api = { type T : Type, x : List T }
+module m = api with { x = [] }
+module numbers = m with { type T = Num }
+```
+
+In `m`, the contract for `x` promises `List T` for the one abstract type `T` supplied by this receiver. The empty list can be instantiated at that element type, so the winner satisfies the contract during open checking. Selecting `m::x` still fails closure along the path from the selection through the retained contract `x : List T` to the outstanding `m.T`. The dependency originates in the promise made by `api`, even though the expression `[]` contains no reference to `T`. In `numbers`, the same contract means `List Num`. The selection `numbers::x` succeeds.
+
+**Client guarantee.** From `valid(R, member k)`, `closed(R,k)`, and `D_R(k) = d`, a public value selection has the checked scheme of `⟨d,R⟩`. Every promised contract at `k` is satisfied. Public uses in private helpers retain the checked receiver, and anchored uses have separately validated targets. A later composition creates a new checking boundary. These premises justify exposing the selected definition to the host language. A proof that execution preserves its type would additionally require the host language's soundness theorem.
 
 The information needed for that guarantee is the selected definition **and its receiver**, each retained declaration **and the context in which its contract is interpreted**, and each abstract projection justified by its signature. For the failed example in §4, those facts suffice to explain both where the string came from and which declaration required a number.

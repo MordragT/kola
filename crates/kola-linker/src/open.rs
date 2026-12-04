@@ -5,10 +5,13 @@
 //! members of which receivers a qualified read selected, so the caller can schedule
 //! them without this module knowing about the checker.
 
-use crate::{LinkError, Linker, Origin, Receiver, receiver::Root};
+use crate::{
+    LinkError, Linker, Origin, Receiver,
+    receiver::{At, Demand, Root},
+};
 use kola_binder::{
     BoundModuleType, BoundProgram, BoundType, BoundValue, DeclarationSite, ModuleBindings,
-    ModuleHead, PathSegment, ReferenceId, SourceSite,
+    ModuleHead, PathSegment, ReferenceId, SourceSite, TreeSite,
 };
 use kola_tree::{node::*, prelude::*};
 
@@ -75,8 +78,8 @@ pub enum Target {
 pub(super) struct Opened {
     /// The target of every listed occurrence, in the binder's order.
     pub reads: Vec<(ReferenceId, Target)>,
-    /// Every member a qualified read selected from a concrete receiver.
-    pub roots: Vec<Root>,
+    /// Concrete member selections with the occurrence that introduced each demand.
+    pub demands: Vec<Demand>,
 }
 
 impl Linker {
@@ -116,15 +119,15 @@ impl Linker {
             Part::Annotation => &lists.annotation,
         };
 
-        let mut roots = Vec::new();
+        let mut demands = Vec::new();
         let reads = references
             .iter()
             .map(|&id| {
-                let target = self.read(bindings, site, receiver, id, &mut roots)?;
+                let target = self.read(bindings, site, receiver, id, &mut demands)?;
                 Ok((id, target))
             })
             .collect::<Result<Vec<_>, LinkError>>()?;
-        Ok(Opened { reads, roots })
+        Ok(Opened { reads, demands })
     }
 
     /// Look up an internal public read. Outstanding slots supply abstract assumptions.
@@ -150,8 +153,9 @@ impl Linker {
         site: DeclarationSite,
         receiver: Receiver,
         id: ReferenceId,
-        roots: &mut Vec<Root>,
+        demands: &mut Vec<Demand>,
     ) -> Result<Target, LinkError> {
+        let occurrence = site.tree.site(id);
         match id {
             ReferenceId::Value(id) => {
                 match *bindings.value_reference(id).expect("recorded value") {
@@ -161,8 +165,8 @@ impl Linker {
                         receiver,
                         site.tree.site(s.path),
                         AnyName::Value(s.name),
-                        site,
-                        roots,
+                        occurrence,
+                        demands,
                     ),
                     BoundValue::Local(_) | BoundValue::Builtin(_) => {
                         unreachable!("lexical value in module reference list")
@@ -176,8 +180,8 @@ impl Linker {
                     receiver,
                     site.tree.site(s.path),
                     AnyName::Type(s.name),
-                    site,
-                    roots,
+                    occurrence,
+                    demands,
                 ),
                 BoundType::Local(_) | BoundType::Builtin(_) => {
                     unreachable!("lexical type in module reference list")
@@ -193,8 +197,8 @@ impl Linker {
                     receiver,
                     site.tree.site(s.path),
                     AnyName::ModuleType(s.name),
-                    site,
-                    roots,
+                    occurrence,
+                    demands,
                 ),
             },
             ReferenceId::Operand(id) => self
@@ -217,28 +221,35 @@ impl Linker {
 
     /// Open a qualified read. Only the head can use the enclosing receiver's private
     /// bindings or public assumptions. Subsequent names select through concrete surfaces.
-    /// Each member step and the final key are reported as roots. `site` is the
-    /// declaration being opened, used for diagnostics.
+    /// Each concrete selection carries the same site in its demand or diagnostic.
     fn select(
         &self,
         incoming: Receiver,
         path: SourceSite<ModulePath>,
         key: AnyName,
-        site: DeclarationSite,
-        roots: &mut Vec<Root>,
+        occurrence: TreeSite<ReferenceId>,
+        demands: &mut Vec<Demand>,
     ) -> Result<Target, LinkError> {
         let bound = &self.bound;
         let mut receiver = match bound.path_head(path) {
             // An internal read of Self is legal even when the incoming receiver is open.
-            ModuleHead::Public(name) => match self.lookup(incoming, name.into())? {
+            ModuleHead::Public(name) => match self
+                .lookup(incoming, name.into())
+                .map_err(|error| error.at_selection(At::Segment { path, index: 0 }))?
+            {
                 Target::Definition(def) => self.receivers.module_target(bound, def.origin)?,
                 Target::Assumption { .. } => {
                     // Signature conformance is checked later in this receiver.
                     let mut remaining = Vec::new();
                     for segment in bound.path_suffix(path) {
                         match segment {
-                            PathSegment::Member(name) => remaining.push(AnyName::Module(name)),
-                            PathSegment::Parent => return Err(LinkError::InvalidModuleExpression),
+                            PathSegment::Member(step) => remaining.push(AnyName::Module(step)),
+                            PathSegment::Parent => {
+                                return Err(LinkError::ParentOfAssumption {
+                                    receiver: incoming,
+                                    head: name,
+                                });
+                            }
                         }
                     }
                     remaining.push(key);
@@ -256,25 +267,39 @@ impl Linker {
             ModuleHead::Super(parent) => Receiver::Literal(parent),
         };
 
-        for segment in bound.path_suffix(path) {
+        for (index, segment) in (1..).zip(bound.path_suffix(path)) {
             receiver = match segment {
                 PathSegment::Parent => receiver.parent(bound)?,
                 PathSegment::Member(name) => {
-                    let next = self.receivers.member_receiver(bound, receiver, name)?;
-                    roots.push(Root::new(receiver, name));
+                    let at = At::Segment { path, index };
+                    let next = self
+                        .receivers
+                        .member_receiver(bound, receiver, name)
+                        .map_err(|error| error.at_selection(at))?;
+                    demands.push(Demand {
+                        root: Root::new(receiver, name),
+                        at,
+                    });
                     next
                 }
             };
         }
 
-        roots.push(Root::new(receiver, key));
-        match self.lookup(receiver, key)? {
-            Target::Assumption { receiver, key } => Err(LinkError::SelectsOutstanding {
-                site,
-                receiver,
-                key,
-            }),
-            target => Ok(target),
+        let at = At::Terminal(occurrence);
+        match self
+            .lookup(receiver, key)
+            .map_err(|error| error.at_selection(at))?
+        {
+            Target::Assumption { receiver, key } => {
+                Err(LinkError::SelectsOutstanding { at, receiver, key })
+            }
+            target => {
+                demands.push(Demand {
+                    root: Root::new(receiver, key),
+                    at,
+                });
+                Ok(target)
+            }
         }
     }
 }
