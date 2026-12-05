@@ -7,8 +7,8 @@ use crate::{
 };
 use kola_binder::{DeclarationSite, ReferenceId, TreeId, TreeSite};
 use kola_collections::DependencyGraph;
-use kola_tree::node::Vis;
-use std::collections::{BTreeMap, BTreeSet};
+use kola_tree::node::{Bind, Vis};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[cfg(test)]
 mod tests;
@@ -16,10 +16,17 @@ mod tests;
 /// Reads from one part of a written declaration interpreted in a particular receiver.
 pub(super) type ReadTable = BTreeMap<(DeclarationSite, Receiver, Part), Vec<(ReferenceId, Target)>>;
 
-/// A witness from the selected winner or a retained contract to an unresolved read.
+/// Prepared inputs for the type checker after structural validation.
+pub(super) struct Checked {
+    pub reads: ReadTable,
+    pub order: Vec<Definition>,
+    pub members: BTreeSet<Root>,
+}
+
+/// A witness from a definition or contract to an unresolved read.
 #[derive(Debug, PartialEq, Eq)]
 pub struct OpenDependency {
-    /// Contextual definitions in dependency order from the selected member to the reader.
+    /// Contextual definitions from the start of the dependency chain to the unresolved read.
     pub path: Vec<Definition>,
     /// The assumption read or symbolic projection in the last definition.
     pub read: TreeSite<ReferenceId>,
@@ -74,13 +81,21 @@ impl Checking {
     }
 
     /// Order definitions, then verify every selection demand before returning the reads.
-    pub(super) fn finish(self, linker: &Linker) -> Result<(ReadTable, Vec<Definition>), LinkError> {
+    pub(super) fn finish(self, linker: &Linker) -> Result<Checked, LinkError> {
         let order = self
             .dependencies
             .topological_sort()
             .map_err(|cycle| LinkError::DependencyCycle(cycle.path().to_vec()))?;
-        self.check_demands(linker)?;
-        Ok((self.reads, order))
+        let reached = self
+            .dependencies
+            .dependents_closure(self.sources.keys().copied());
+        self.check_demands(linker, &reached)?;
+        self.check_signatures(&reached)?;
+        Ok(Checked {
+            reads: self.reads,
+            order,
+            members: self.members,
+        })
     }
 
     /// Enqueue a boundary or a member selection discovered during construction.
@@ -160,41 +175,79 @@ impl Checking {
         self.sources.entry(from).or_insert((read, outstanding));
     }
 
-    /// Check selection demands once all contextual reads are known and cycles have been checked.
-    fn check_demands(&self, linker: &Linker) -> Result<(), LinkError> {
-        if self.sources.is_empty() || self.demands.is_empty() {
+    /// Require each selected winner and its retained contracts to be closed.
+    fn check_demands(
+        &self,
+        linker: &Linker,
+        reached: &HashMap<Definition, Option<Definition>>,
+    ) -> Result<(), LinkError> {
+        if reached.is_empty() {
             return Ok(());
         }
-        let reached = self
-            .dependencies
-            .dependents_closure(self.sources.keys().copied());
         for demand in &self.demands {
-            let Some(mut reader) = demand
+            if let Some(definition) = demand
                 .root
                 .definitions(linker)
                 .find(|d| reached.contains_key(d))
-            else {
-                continue;
-            };
-
-            // Each predecessor is one step closer to a direct symbolic read.
-            let mut path = vec![reader];
-            while let Some(next) = reached[&reader] {
-                reader = next;
-                path.push(reader);
+            {
+                return Err(LinkError::SelectsOpenMember {
+                    at: demand.at,
+                    selected: demand.root,
+                    cause: Box::new(self.open_dependency(definition, reached)),
+                });
             }
-            let (read, outstanding) = self.sources[&reader];
-            return Err(LinkError::SelectsOpenMember {
-                at: demand.at,
-                selected: demand.root,
-                cause: Box::new(OpenDependency {
-                    path,
-                    read,
-                    outstanding,
-                }),
-            });
         }
         Ok(())
+    }
+
+    /// Require signatures to be independent of assumptions outside the signature.
+    fn check_signatures(
+        &self,
+        reached: &HashMap<Definition, Option<Definition>>,
+    ) -> Result<(), LinkError> {
+        if reached.is_empty() {
+            return Ok(());
+        }
+        for &definition in &self.scheduled {
+            let Origin::Written(site) = definition.origin else {
+                continue;
+            };
+            let is_signature = match site.node {
+                Bind::ModuleType(_) => true,
+                Bind::Module(_) => {
+                    self.reads
+                        .contains_key(&(site, definition.receiver, Part::Annotation))
+                }
+                _ => false,
+            };
+            // The module implementation records only operand targets, which do not
+            // contribute graph edges. Edges from a module bind come from its signature.
+            if is_signature && reached.contains_key(&definition) {
+                return Err(LinkError::OpenSignature {
+                    cause: Box::new(self.open_dependency(definition, reached)),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Follow the closure predecessors from a definition to its direct symbolic read.
+    fn open_dependency(
+        &self,
+        mut reader: Definition,
+        reached: &HashMap<Definition, Option<Definition>>,
+    ) -> OpenDependency {
+        let mut path = vec![reader];
+        while let Some(next) = reached[&reader] {
+            reader = next;
+            path.push(reader);
+        }
+        let (read, outstanding) = self.sources[&reader];
+        OpenDependency {
+            path,
+            read,
+            outstanding,
+        }
     }
 
     /// Drain the worklist. Operand reads describe module construction, so their

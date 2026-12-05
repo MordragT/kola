@@ -153,6 +153,8 @@ For example, let `a = { x : Num, y = x }` and `b = { y : Num, x = y }`. Both sou
 
 Write **`closed(R,k)`** when `k` has a winner and none of the contextual dependencies reachable from its body, its own annotation, or any retained contract in `Q_R(k)` ends at an outstanding assumption or a symbolic projection. Interpret each dependency in its effective receiver, including dependencies through private helpers and anchored forwarders. Ordinary type and signature checks still apply. A declared submodule has its own surface. Selecting the module member includes its written signature and obligations in the demand. Each subsequent selection from its surface creates its own demand.
 
+A named signature or a module declaration's signature must also have closed external dependencies wherever it is checked, even if nobody selects it. A reference through an external type alias is subject to the same rule as a direct reference. Abstract fields introduced by a signature, when supported, belong to the signature's own scope. Open module bodies and value annotations can still use symbolic projections.
+
 | Situation | Outcome |
 |---|---|
 | A named open module defines `answer = required`, where `required : Num` is outstanding | Open checking accepts the definition under its assumption and records the dependency. |
@@ -161,7 +163,8 @@ Write **`closed(R,k)`** when `k` has a winner and none of the contextual depende
 | A caller selects `m::x`, whose winner is `[]` and whose retained contract is `x : List T` | Reject while `T` is outstanding in `m`. The contract introduces the dependency. |
 | An operand selects `api::child` | Demand closure of the module member `child`. Unrelated exports inside the child may remain outstanding. |
 | A checked forwarder from `using` selects a matched provider key | Demand closure of that key in the provider. Unmatched provider members still undergo ordinary open checking. |
-| A caller selects a type alias `U = T` or a module type whose signature mentions outstanding `T` | Reject. The closure rule covers all four namespaces. |
+| A caller selects a type alias `U = T` with outstanding `T` | Reject. The closure rule covers all four namespaces. |
+| A signature refers to an external alias that projects through an assumed submodule | Reject when checking the signature. The external dependency is open. |
 | A body reads `backend::read` through an assumed submodule | Check the projection against the declared signature. It creates no concrete selection demand. The containing definition now depends on the assumption, as does any definition that reaches it. |
 
 ```text

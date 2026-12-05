@@ -1,3 +1,4 @@
+use kola_span::Located;
 use kola_subst::{Substitutable, merge};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -34,7 +35,11 @@ impl CheckKind for FuncType {
 }
 
 impl CheckClass for FuncType {
-    fn check_class(&self, with: TypeClass, _env: &mut TypeClassEnv) -> Result<(), TypeClassError> {
+    fn check_class(
+        &self,
+        (with, _): Located<TypeClass>,
+        _env: &mut TypeClassEnv,
+    ) -> Result<(), TypeClassError> {
         Err(TypeClassError {
             expected: with,
             actual: self.clone().into(),

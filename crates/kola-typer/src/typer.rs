@@ -1,25 +1,25 @@
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
-use kola_builtins::{BuiltinLexicon, BuiltinType};
+use kola_binder::{BoundType, BoundValue, ModuleBindings, ReferenceId};
+use kola_builtins::BuiltinLexicon;
 use kola_interner::StrInterner;
-use kola_resolver::{
-    metadata::{NodeMap, ResolvedType, ResolvedValue},
-    symbol::ValueSym,
-};
+use kola_linker::{Root, Target};
 use kola_span::{Diagnostic, IntoDiagnostic, Loc, Report};
 use kola_subst::Substitutable;
 use kola_tree::prelude::*;
 use kola_types::{
+    builtins::value_scheme,
     class::TypeClass,
-    env::{LocalTypeEnv, TypeEnv},
     kind::Kind,
     subst::Substitution,
     types::{CompType, Label, LabelOrVar, LabeledType, MonoType, PolyType, Row, TypeVar},
 };
 
 use crate::{
-    builtins::builtin_type,
     constraints::{Constraints, MergeKind},
+    driver::TypedProgram,
+    env::LocalTypeEnv,
     nodes::TypedNodes,
     pattern_typer::PatternTyper,
 };
@@ -36,26 +36,33 @@ pub struct Typer<'a, N> {
     root_id: Id<N>,
     spans: &'a Tree,
     types: TypedNodes,
-    cases: Vec<Id<node::CaseExpr>>, // TODO maybe proper wrapper
+    cases: Vec<Id<node::CaseExpr>>,
     effects_stack: Vec<Row>,
     local_env: LocalTypeEnv,
-    module_env: &'a TypeEnv,
-    global_env: &'a TypeEnv,
-    nodes: &'a NodeMap,
-    entry_points: &'a [ValueSym],
+    inputs: TypingInputs<'a>,
     cons: &'a mut Constraints,
     interner: &'a mut StrInterner,
     lexicon: &'a BuiltinLexicon,
 }
 
+/// Supplies lexical bindings and checked module references for one contextual definition.
+pub struct TypingInputs<'a> {
+    /// Schemes already inferred for dependencies.
+    pub checked: &'a TypedProgram,
+    /// Lexical bindings of the declaration's source tree.
+    pub bindings: &'a ModuleBindings,
+    /// Prepared targets for module-relevant occurrences.
+    pub reads: BTreeMap<ReferenceId, &'a Target>,
+    /// Whether this binding receives executable entry-point effect handling.
+    pub is_entry: bool,
+}
+
 impl<'a, N> Typer<'a, N> {
+    /// Create an inference visitor with the reference inputs for this binding.
     pub fn new(
         root_id: Id<N>,
         spans: &'a Tree,
-        module_env: &'a TypeEnv,
-        global_env: &'a TypeEnv,
-        nodes: &'a NodeMap,
-        entry_points: &'a [ValueSym],
+        inputs: TypingInputs<'a>,
         cons: &'a mut Constraints,
         interner: &'a mut StrInterner,
         lexicon: &'a BuiltinLexicon,
@@ -67,10 +74,7 @@ impl<'a, N> Typer<'a, N> {
             cases: Vec::new(),
             effects_stack: Vec::new(),
             local_env: LocalTypeEnv::new(),
-            module_env,
-            global_env,
-            nodes,
-            entry_points,
+            inputs,
             cons,
             interner,
             lexicon,
@@ -96,6 +100,40 @@ impl<'a, N> Typer<'a, N> {
         }
 
         Some((self.types, self.cases))
+    }
+
+    /// Retrieve a scheme from the checked dependency named by a prepared read.
+    fn scheme_for_read(
+        checked: &TypedProgram,
+        target: Option<&Target>,
+        span: Loc,
+    ) -> ControlFlow<Diagnostic, PolyType> {
+        match target {
+            Some(Target::Definition(definition)) => match checked.scheme(*definition) {
+                Some(scheme) => ControlFlow::Continue(scheme.clone()),
+                None => {
+                    ControlFlow::Break(Diagnostic::error(span, "Dependency has no checked type"))
+                }
+            },
+            Some(Target::Assumption { receiver, key }) => match checked.assumption(Root {
+                receiver: *receiver,
+                key: *key,
+            }) {
+                Some(ty) => ControlFlow::Continue(PolyType::from_mono(ty.clone())),
+                None => ControlFlow::Break(Diagnostic::error(
+                    span,
+                    "Assumption has no checked value contract",
+                )),
+            },
+            Some(Target::Projection { .. }) => ControlFlow::Break(Diagnostic::error(
+                span,
+                "Typing signature projections is not yet supported",
+            )),
+            _ => ControlFlow::Break(Diagnostic::error(
+                span,
+                "Missing prepared type-checking read",
+            )),
+        }
     }
 
     #[inline]
@@ -344,7 +382,7 @@ where
     /// ```ignore
     /// type_name ∈ {Bool, Char, Num, Str}
     /// -----------------------
-    /// ∆;Γ ⊢ type_name : builtin_type(type_name)
+    /// ∆;Γ ⊢ type_name : from_builtin(type_name)
     /// ```
     ///
     /// Implementation:
@@ -357,69 +395,27 @@ where
         id: Id<node::QualifiedType>,
         tree: &Tree,
     ) -> ControlFlow<Self::BreakValue> {
-        let node::QualifiedType { path, ty } = *id.get(tree);
+        let node::QualifiedType { ty, .. } = *id.get(tree);
 
         let type_name = *ty.get(tree);
         let span = self.span(id);
 
-        let poly_t = if path.is_some() {
-            match *self.nodes.get_opt(id).expect("resolution metadata missing") {
-                ResolvedType::Reference(sym) => self.global_env[sym].clone(),
-                ResolvedType::Builtin(_) => {
-                    return ControlFlow::Break(Diagnostic::error(span, "Type not found in scope"));
-                }
+        let poly_t = match self.inputs.bindings.type_reference(id) {
+            Some(BoundType::Local(_)) => {
+                let Some(ty) = self.local_env.get(&type_name) else {
+                    return ControlFlow::Break(Diagnostic::error(
+                        span,
+                        "Local type has no inferred type",
+                    ));
+                };
+                PolyType::from_mono(ty.clone())
             }
-        } else if let Some(local_t) = self.local_env.get(&type_name) {
-            // Local type parameter (like 'a' in forall a)
-            PolyType::from_mono(local_t.clone())
-        } else if let Some(poly_t) = self
-            .nodes
-            .get_opt(id)
-            .expect("typed metadata missing")
-            .into_reference()
-            .and_then(|sym| self.module_env.get_type(sym))
-        {
-            // Module-level type definition (like 'Person')
-            poly_t.clone()
-        } else if let Some(builtin_t) = self
-            .nodes
-            .get_opt(id)
-            .expect("typed metadata missing")
-            .into_builtin()
-        {
-            match builtin_t {
-                BuiltinType::Unit => PolyType::from_mono(MonoType::UNIT),
-                BuiltinType::Bool => PolyType::from_mono(MonoType::BOOL),
-                BuiltinType::Num => PolyType::from_mono(MonoType::NUM),
-                BuiltinType::Char => PolyType::from_mono(MonoType::CHAR),
-                BuiltinType::Str => PolyType::from_mono(MonoType::STR),
-                BuiltinType::List => {
-                    let var = TypeVar::new(Kind::Type);
-
-                    PolyType {
-                        forall: vec![var],
-                        ty: MonoType::list(MonoType::Var(var)),
-                    }
-                }
-                BuiltinType::Type => {
-                    let var = TypeVar::new(Kind::Type);
-
-                    PolyType {
-                        forall: vec![var],
-                        ty: MonoType::wit(MonoType::Var(var)),
-                    }
-                }
-                BuiltinType::Label => {
-                    let var = TypeVar::new(Kind::Label);
-
-                    PolyType {
-                        forall: vec![var],
-                        ty: MonoType::wit(MonoType::label(var)),
-                    }
-                }
-            }
-        } else {
-            return ControlFlow::Break(Diagnostic::error(span, "Type not found in scope"));
+            Some(BoundType::Builtin(builtin)) => PolyType::from_builtin(*builtin),
+            _ => Self::scheme_for_read(
+                self.inputs.checked,
+                self.inputs.reads.get(&ReferenceId::Type(id)).copied(),
+                span,
+            )?,
         };
 
         self.insert_type(id, poly_t);
@@ -810,12 +806,7 @@ where
             ty_scheme, value, ..
         } = *id.get(tree);
 
-        // TODO: instead of these entrypoint hacks it would be nicer if main would just be an own node maybe ?
-        let is_entrypoint = self
-            .entry_points
-            .contains(self.nodes.get_opt(id).expect("typed metadata missing"));
-
-        if is_entrypoint {
+        if self.inputs.is_entry {
             self.effects_stack.push(Row::var());
         }
 
@@ -845,7 +836,7 @@ where
         // Restore depth so that type variables from ty_scheme are not left in scope
         self.local_env.restore_depth(depth);
 
-        if is_entrypoint {
+        if self.inputs.is_entry {
             let effect_t = self.effects_stack.pop().expect("Effects stack underflow");
             let comp_t = CompType::new(value_t, effect_t);
             value_t = MonoType::func(MonoType::UNIT, comp_t);
@@ -962,45 +953,29 @@ where
         let span = self.span(id);
 
         let node::QualifiedExpr {
-            module_path,
-            source,
-            field_path,
+            source, field_path, ..
         } = *id.get(tree);
 
         let name = *source.get(tree);
 
-        let base_t = if module_path.is_some() {
-            match *self.nodes.get_opt(id).expect("resolution metadata missing") {
-                ResolvedValue::Reference(sym) => {
-                    self.global_env[sym].instantiate(|from, to| self.cons.constrain_inst(from, to))
-                }
-                ResolvedValue::Builtin(_) => {
-                    return ControlFlow::Break(Diagnostic::error(span, "Value not found in scope"));
-                }
+        let base_t = match self.inputs.bindings.value_reference(id) {
+            Some(BoundValue::Local(_)) => {
+                let Some(ty) = self.local_env.get(&name) else {
+                    return ControlFlow::Break(Diagnostic::error(
+                        span,
+                        "Local value has no inferred type",
+                    ));
+                };
+                ty.clone()
             }
-        } else if let Some(local_t) = self.local_env.get(&name) {
-            // Local let-bound variable
-            local_t.clone()
-        } else if let Some(poly_t) = self
-            .nodes
-            .get_opt(id)
-            .expect("typed metadata missing")
-            .into_reference()
-            .and_then(|sym| self.module_env.get_value(sym))
-        {
-            // Module-level value definition
-            poly_t.instantiate(|from, to| self.cons.constrain_inst(from, to))
-        } else if let Some(builtin_id) = self
-            .nodes
-            .get_opt(id)
-            .expect("typed metadata missing")
-            .into_builtin()
-        {
-            let pt = builtin_type(builtin_id, &self.lexicon);
-
-            pt.instantiate(|from, to| self.cons.constrain_inst(from, to))
-        } else {
-            return ControlFlow::Break(Diagnostic::error(span, "Value not found in scope"));
+            Some(BoundValue::Builtin(builtin)) => value_scheme(*builtin, self.lexicon)
+                .instantiate(|from, to| self.cons.constrain_inst(from, to)),
+            _ => Self::scheme_for_read(
+                self.inputs.checked,
+                self.inputs.reads.get(&ReferenceId::Value(id)).copied(),
+                span,
+            )?
+            .instantiate(|from, to| self.cons.constrain_inst(from, to)),
         };
 
         let Some(field_path) = field_path else {
@@ -2122,7 +2097,7 @@ mod tests {
         let mut builder = Tree::new();
         let lit = builder.alloc_located((node::LiteralExpr::Num(10.0), test_loc()));
 
-        let types = run_typer(builder, lit).unwrap();
+        let types = run_typer(builder, lit, StrInterner::default()).unwrap();
 
         assert_eq!(types.get_unchecked(lit), &MonoType::NUM);
     }
@@ -2134,7 +2109,7 @@ mod tests {
         let target = builder.alloc_located((node::LiteralExpr::Num(10.0), test_loc()));
         let unary = node::UnaryExpr::new_in(node::UnaryOp::Neg, target, test_loc(), &mut builder);
 
-        let types = run_typer(builder, unary).unwrap();
+        let types = run_typer(builder, unary, StrInterner::default()).unwrap();
 
         assert_eq!(types.get_unchecked(unary), &MonoType::NUM);
     }
@@ -2146,7 +2121,7 @@ mod tests {
         let target = builder.alloc_located((node::LiteralExpr::Num(10.0), test_loc()));
         let unary = node::UnaryExpr::new_in(node::UnaryOp::Not, target, test_loc(), &mut builder);
 
-        let (errors, _) = run_typer(builder, unary).unwrap_err();
+        let (errors, _) = run_typer(builder, unary, StrInterner::default()).unwrap_err();
 
         assert_eq!(
             errors[0],
@@ -2166,7 +2141,7 @@ mod tests {
         let binary =
             node::BinaryExpr::new_in(node::BinaryOp::Eq, left, right, test_loc(), &mut builder);
 
-        let (errors, _) = run_typer(builder, binary).unwrap_err();
+        let (errors, _) = run_typer(builder, binary, StrInterner::default()).unwrap_err();
 
         assert_eq!(
             errors[0],
@@ -2187,7 +2162,7 @@ mod tests {
         let inside = node::QualifiedExpr::new_in(None, x, None, test_loc(), &mut builder);
         let let_ = node::LetExpr::new_in(x, None, value, inside, test_loc(), &mut builder);
 
-        let types = run_typer(builder, let_).unwrap();
+        let types = run_typer(builder, let_, interner).unwrap();
 
         assert_eq!(types.get_unchecked(let_), &MonoType::NUM);
     }
@@ -2201,7 +2176,7 @@ mod tests {
         let or = builder.alloc_located((node::LiteralExpr::Num(10.0), test_loc()));
         let if_ = node::IfExpr::new_in(predicate, then, or, test_loc(), &mut builder);
 
-        let types = run_typer(builder, if_).unwrap();
+        let types = run_typer(builder, if_, StrInterner::default()).unwrap();
 
         assert_eq!(types.get_unchecked(if_), &MonoType::NUM);
     }
@@ -2215,7 +2190,7 @@ mod tests {
         let or = builder.alloc_located((node::LiteralExpr::Char('x'), test_loc()));
         let if_ = node::IfExpr::new_in(predicate, then, or, test_loc(), &mut builder);
 
-        let (errors, _) = run_typer(builder, if_).unwrap_err();
+        let (errors, _) = run_typer(builder, if_, StrInterner::default()).unwrap_err();
 
         assert_eq!(
             errors[0],

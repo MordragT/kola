@@ -1,3 +1,4 @@
+use kola_span::Located;
 use std::fmt;
 
 use kola_subst::Substitutable;
@@ -27,7 +28,11 @@ impl CheckKind for VariantType {
 }
 
 impl CheckClass for VariantType {
-    fn check_class(&self, with: TypeClass, _env: &mut TypeClassEnv) -> Result<(), TypeClassError> {
+    fn check_class(
+        &self,
+        (with, _): Located<TypeClass>,
+        _env: &mut TypeClassEnv,
+    ) -> Result<(), TypeClassError> {
         match with {
             TypeClass::Equatable => Ok(()),
             _ => Err(TypeClassError {

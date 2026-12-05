@@ -1,3 +1,4 @@
+use kola_span::Located;
 use std::fmt;
 
 use kola_subst::Substitutable;
@@ -28,7 +29,11 @@ impl CheckKind for WitType {
 }
 
 impl CheckClass for WitType {
-    fn check_class(&self, with: TypeClass, _env: &mut TypeClassEnv) -> Result<(), TypeClassError> {
+    fn check_class(
+        &self,
+        (with, _): Located<TypeClass>,
+        _env: &mut TypeClassEnv,
+    ) -> Result<(), TypeClassError> {
         Err(TypeClassError {
             expected: with,
             actual: self.clone().into(),

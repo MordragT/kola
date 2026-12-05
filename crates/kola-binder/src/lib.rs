@@ -7,11 +7,12 @@
 //! interner used to render diagnostics.
 
 mod bindings;
+pub mod print;
 mod visitor;
 
 pub use bindings::*;
 use kola_interner::StrInterner;
-use kola_span::{Report, SourceId};
+use kola_span::{Loc, Report, SourceId};
 use kola_tree::{
     node::{ModuleBind, ModuleExpr, ModuleName, ModulePath},
     prelude::*,
@@ -29,6 +30,34 @@ impl<'a> Binder<'a> {
     /// Take ownership of the trees and borrow the interner used to parse them.
     pub fn new(trees: TreeMap, names: &'a StrInterner) -> Self {
         Self { trees, names }
+    }
+
+    /// Bind a visitable subtree in an empty module scope while preserving its node IDs.
+    /// Lexical introductions inside the subtree and builtins are available.
+    pub fn bind_node<T>(
+        tree: &Tree,
+        root: Id<T>,
+        tree_id: TreeId,
+        names: &StrInterner,
+    ) -> Result<ModuleBindings, Report>
+    where
+        Id<T>: Visitable<Loc>,
+    {
+        let source = SourceTrees::new(tree_id.module);
+        let mut headers = BTreeMap::from([(tree_id.module, Declarations::default())]);
+        let mut report = Report::new();
+        let references =
+            ModuleBinder::new(tree_id, &source, &headers, names, &mut report).bind(root, tree);
+        if report.is_empty() {
+            Ok(ModuleBindings {
+                declarations: headers
+                    .remove(&tree_id.module)
+                    .expect("standalone scope has headers"),
+                references,
+            })
+        } else {
+            Err(report)
+        }
     }
 
     /// Collect all headers first so paths can refer to later declarations,
@@ -53,7 +82,7 @@ impl<'a> Binder<'a> {
                     self.names,
                     &mut report,
                 );
-                occurrences.insert(key, visitor.bind(tree));
+                occurrences.insert(key, visitor.bind(tree.root_id(), tree));
             }
 
             for (key, declarations) in headers {

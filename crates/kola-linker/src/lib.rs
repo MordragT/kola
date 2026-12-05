@@ -17,6 +17,7 @@
 
 mod checking;
 mod open;
+pub mod print;
 mod receiver;
 mod surface;
 
@@ -25,8 +26,8 @@ pub use open::{Definition, Part, Target};
 pub use receiver::{At, ExprSite, Receiver, Root};
 pub use surface::{Member, Origin, Surface};
 
-use checking::{Checking, ReadTable};
-use kola_binder::{BoundProgram, DeclarationSite};
+use checking::{Checked, Checking};
+use kola_binder::{BoundProgram, DeclarationSite, ReferenceId};
 use kola_span::SourceId;
 use kola_tree::node::{AnyName, ModuleName};
 use receiver::Receivers;
@@ -71,6 +72,10 @@ pub enum LinkError {
     SelectsOpenMember {
         at: At,
         selected: Root,
+        cause: Box<OpenDependency>,
+    },
+    /// A named signature or module annotation depends on an external assumption.
+    OpenSignature {
         cause: Box<OpenDependency>,
     },
     DependencyCycle(Vec<Definition>),
@@ -121,17 +126,16 @@ impl Linker {
         self.receivers.surface(receiver)
     }
 
+    /// Look up the current public winner in this receiver.
+    fn winner(&self, receiver: Receiver, key: AnyName) -> Option<Definition> {
+        let origin = self.surface(receiver)?.member(key)?.winner?;
+        Some(Definition { origin, receiver })
+    }
+
     /// A checked forwarder always names a public winner in its saved provider receiver.
     pub fn forward_target(&self, provider: Receiver, key: AnyName) -> Definition {
-        let origin = self
-            .surface(provider)
-            .and_then(|surface| surface.member(key))
-            .and_then(|member| member.winner)
-            .expect("generated forwarder has a provider winner");
-        Definition {
-            origin,
-            receiver: provider,
-        }
+        self.winner(provider, key)
+            .expect("generated forwarder has a provider winner")
     }
 
     /// Check the entry, open everything the receivers asked to be checked, and order
@@ -141,13 +145,12 @@ impl Linker {
         self.require_entry_complete(entry)?;
 
         let work = Checking::collect(&self)?;
-        let (reads, order) = work.finish(&self)?;
+        let checked = work.finish(&self)?;
 
         Ok(ResolvedProgram {
             entry,
             linker: self,
-            reads,
-            order,
+            checked,
         })
     }
 
@@ -166,6 +169,46 @@ impl Linker {
 pub struct ResolvedProgram {
     pub entry: Receiver,
     pub linker: Linker,
-    pub reads: ReadTable,
-    pub order: Vec<Definition>,
+    checked: Checked,
+}
+
+impl ResolvedProgram {
+    /// Iterate over public members whose winner and contracts were scheduled for checking.
+    pub fn checked_members(&self) -> impl Iterator<Item = Root> + '_ {
+        self.checked.members.iter().copied()
+    }
+
+    /// Inspect a member's winner and retained contract sites in the given receiver.
+    pub fn member(&self, root: Root) -> Option<&Member> {
+        self.linker.surface(root.receiver)?.member(root.key)
+    }
+
+    /// Iterate over contextual definitions and retained contracts in dependency-first order.
+    pub fn definitions(&self) -> impl Iterator<Item = Definition> + '_ {
+        self.checked.order.iter().copied()
+    }
+
+    /// Borrow the prepared reads for a written declaration part.
+    /// A written part with zero reads yields an empty slice.
+    /// An absent or unprepared part, or a generated forwarder, yields `None`.
+    pub fn reads(&self, definition: Definition, part: Part) -> Option<&[(ReferenceId, Target)]> {
+        let Origin::Written(site) = definition.origin else {
+            return None;
+        };
+        self.checked
+            .reads
+            .get(&(site, definition.receiver, part))
+            .map(Vec::as_slice)
+    }
+
+    /// Access the original syntax and lexical bindings.
+    pub fn bound(&self) -> &BoundProgram {
+        self.linker.bound()
+    }
+
+    /// Look up a public winner, including a generated forwarder.
+    /// Unknown receivers, absent keys and outstanding slots yield `None`.
+    pub fn winner(&self, receiver: Receiver, key: AnyName) -> Option<Definition> {
+        self.linker.winner(receiver, key)
+    }
 }

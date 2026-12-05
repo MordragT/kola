@@ -2,12 +2,9 @@ use kola_span::Loc;
 use kola_tree::prelude::*;
 use std::ops::ControlFlow;
 
-use kola_types::{
-    env::LocalTypeEnv,
-    types::{Label, LabeledType, MonoType, Row},
-};
+use kola_types::types::{Label, LabeledType, MonoType, Row};
 
-use crate::constraints::Constraints;
+use crate::{constraints::Constraints, env::LocalTypeEnv};
 
 pub struct PatternTyper<'a> {
     env: &'a mut LocalTypeEnv,
@@ -315,7 +312,7 @@ mod tests {
         let case_expr =
             node::CaseExpr::new_in(source, vec![branch1, branch2], test_loc(), &mut builder);
 
-        let types = run_typer(builder, case_expr).unwrap();
+        let types = run_typer(builder, case_expr, StrInterner::default()).unwrap();
 
         assert_eq!(types.get_unchecked(case_expr), &MonoType::BOOL);
     }
@@ -335,7 +332,7 @@ mod tests {
 
         let case_expr = node::CaseExpr::new_in(source, vec![branch1], test_loc(), &mut builder);
 
-        let (errors, _) = run_typer(builder, case_expr).unwrap_err();
+        let (errors, _) = run_typer(builder, case_expr, interner).unwrap_err();
 
         assert_eq!(
             errors[0],
@@ -362,7 +359,7 @@ mod tests {
 
         let case_expr = node::CaseExpr::new_in(source, vec![branch], test_loc(), &mut builder);
 
-        let types = run_typer(builder, case_expr).unwrap();
+        let types = run_typer(builder, case_expr, interner).unwrap();
 
         assert_eq!(types.get_unchecked(case_expr), &MonoType::STR);
     }
@@ -382,7 +379,7 @@ mod tests {
 
         let case_expr = node::CaseExpr::new_in(source, vec![branch], test_loc(), &mut builder);
 
-        let types = run_typer(builder, case_expr).unwrap();
+        let types = run_typer(builder, case_expr, interner).unwrap();
 
         assert_eq!(types.get_unchecked(case_expr), &MonoType::NUM);
     }
@@ -410,7 +407,7 @@ mod tests {
         let case_expr =
             node::CaseExpr::new_in(source, vec![branch1, branch2], test_loc(), &mut builder);
 
-        let types = run_typer(builder, case_expr).unwrap();
+        let types = run_typer(builder, case_expr, interner).unwrap();
 
         assert_eq!(types.get_unchecked(case_expr), &MonoType::STR);
     }
@@ -445,7 +442,7 @@ mod tests {
 
         let case_expr = node::CaseExpr::new_in(source, vec![branch], test_loc(), &mut builder);
 
-        let types = run_typer(builder, case_expr).unwrap();
+        let types = run_typer(builder, case_expr, interner).unwrap();
 
         assert_eq!(types.get_unchecked(case_expr), &MonoType::NUM);
     }
@@ -476,7 +473,7 @@ mod tests {
 
         let case_expr = node::CaseExpr::new_in(source, vec![branch], test_loc(), &mut builder);
 
-        let types = run_typer(builder, case_expr).unwrap();
+        let types = run_typer(builder, case_expr, interner).unwrap();
 
         assert_eq!(types.get_unchecked(case_expr), &MonoType::NUM);
     }
@@ -515,7 +512,7 @@ mod tests {
 
         let case_expr = node::CaseExpr::new_in(source, vec![branch], test_loc(), &mut builder);
 
-        let types = run_typer(builder, case_expr).unwrap();
+        let types = run_typer(builder, case_expr, interner).unwrap();
 
         assert_eq!(types.get_unchecked(case_expr), &MonoType::NUM);
     }
@@ -563,7 +560,7 @@ mod tests {
 
         let case_expr = node::CaseExpr::new_in(source, vec![branch], test_loc(), &mut builder);
 
-        let types = run_typer(builder, case_expr).unwrap();
+        let types = run_typer(builder, case_expr, interner).unwrap();
 
         assert_eq!(types.get_unchecked(case_expr), &MonoType::NUM);
     }
@@ -591,7 +588,7 @@ mod tests {
         let case_expr =
             node::CaseExpr::new_in(source, vec![branch1, branch2], test_loc(), &mut builder);
 
-        let (errors, _) = run_typer(builder, case_expr).unwrap_err();
+        let (errors, _) = run_typer(builder, case_expr, interner).unwrap_err();
 
         assert_eq!(
             errors[0],

@@ -1,10 +1,22 @@
 use kola_print::prelude::OwoColorize;
 use std::{collections::HashMap, fmt};
 
-use crate::{
-    env::BoundVars,
-    types::{MonoType, TypeVar},
-};
+use crate::types::{MonoType, TypeVar};
+
+/// Collect the type variables bound by a type operation.
+pub trait BoundVars {
+    /// Extends the given vector with the type variables that are bound in this type.
+    fn extend_bound_vars(&self, vars: &mut Vec<TypeVar>);
+
+    /// Returns the type variables that are bound in this type.
+    fn bound_vars(&self) -> Vec<TypeVar> {
+        let mut vars = Vec::new();
+        self.extend_bound_vars(&mut vars);
+        vars.sort_unstable();
+        vars.dedup();
+        vars
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Substitution {

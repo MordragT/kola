@@ -6,11 +6,12 @@ description = "Receiver-aware module resolution for Kola (implementation sketch)
 
 [dependencies]
 kola-collections.workspace = true
+kola-interner.workspace = true
+kola-print.workspace = true
 kola-binder = { path = "../kola-binder" }
 kola-span.workspace = true
 kola-tree.workspace = true
 
 [dev-dependencies]
 camino.workspace = true
-kola-interner.workspace = true
 kola-syntax.workspace = true

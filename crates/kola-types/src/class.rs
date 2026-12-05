@@ -1,6 +1,7 @@
 use std::fmt;
 
 use indexmap::IndexMap;
+use kola_span::Located;
 use kola_subst::Substitutable;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -10,7 +11,8 @@ use crate::{
     types::{MonoType, TypeVar},
 };
 
-pub type TypeClassEnv = IndexMap<TypeVar, Vec<TypeClass>>;
+/// Deferred class requirements, including the source operation that introduced each one.
+pub type TypeClassEnv = IndexMap<TypeVar, Vec<Located<TypeClass>>>;
 
 /// Represents a constraint on a type variable to a specific type class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -46,5 +48,9 @@ pub struct TypeClassError {
 }
 
 pub trait CheckClass {
-    fn check_class(&self, with: TypeClass, env: &mut TypeClassEnv) -> Result<(), TypeClassError>;
+    fn check_class(
+        &self,
+        requirement: Located<TypeClass>,
+        env: &mut TypeClassEnv,
+    ) -> Result<(), TypeClassError>;
 }

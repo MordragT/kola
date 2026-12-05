@@ -1,240 +1,374 @@
-//! This module implements the main type checking algorithm that processes modules
-//! in dependency order and coordinates constraint generation, solving, and generalization.
-//!
-//! ## Algorithm Implementation
-//!
-//! The type checker follows this precise algorithm for each module:
-//!
-//! ### Type Binds Processing
-//! 1. Create local Constraint-Set and Typer with fresh LexicalScope
-//! 2. Gather constraints for the bind and add to Constraint-Set
-//! 3. Solve constraints immediately (update module-local Substitution and KindEnv)
-//! 4. Apply substitution to the bind
-//! 5. Insert resolved type into module-local TypeEnv (available for subsequent binds)
-//!
-//! ### Value Binds Processing
-//! 1. Create local Constraint-Set and Typer with fresh LexicalScope
-//! 2. Gather constraints for the bind and add to fresh Constraint-Set
-//! 3. Solve constraints immediately (update module-local Substitution and KindEnv)
-//! 4. Apply substitution to the inferred type
-//! 5. Generalize the type immediately
-//! 6. Insert generalized type into module-local TypeEnv (available for subsequent binds)
-//!
-//! ### Module Finalization
-//! 1. Apply final substitution to all annotations
-//! 2. Merge generalized types into global TypeEnv
-//!
-//! ## Key Design Decisions
-//!
-//! - **Incremental constraint solving**: Each bind's constraints are solved immediately,
-//!   allowing subsequent binds to use the fully resolved and generalized types
-//! - **Immediate generalization**: Both type and value binds are generalized as soon as
-//!   they are processed, ensuring consistent polymorphic availability
-//! - **Module-local substitution accumulation**: Substitutions accumulate across binds
-//!   within a module, preserving type variable relationships
-//! - **No let-bind generalization**: Local let-binds remain monomorphic for algorithmic
-//!   simplicity while maintaining expressiveness through top-level polymorphism
-//!
+//! Type-check linked declarations in dependency order and retain their contextual types.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
+use kola_binder::DeclarationSite;
 use kola_builtins::BuiltinLexicon;
 use kola_interner::{StrInterner, ext::InternerExt};
-use kola_print::prelude::*;
-use kola_relations::Merge;
-use kola_resolver::{db::Db, print::ResolutionDecorator, symbol::ModuleSym};
-use kola_span::{IntoDiagnostic, Report};
+use kola_linker::{Definition, Origin, Part, Receiver, ResolvedProgram, Root};
+use kola_span::{Diagnostic, IntoDiagnostic, Loc, Report};
 use kola_subst::Substitutable;
-use kola_tree::print::{Decorators, TreePrinter};
-use kola_types::{class::TypeClassEnv, env::TypeEnv, subst::Substitution};
-use log::trace;
+use kola_tree::prelude::*;
+use kola_types::{
+    class::TypeClassEnv,
+    kind::{CheckKind, Kind},
+    subst::Substitution,
+    types::{MonoType, PolyType},
+};
 
 use crate::{
     constraints::Constraints,
     exhaust::exhaust_check_all,
     nodes::TypedNodes,
-    print::TypeDecorator,
-    typer::Typer,
+    typer::{Typer, TypingInputs},
 };
 
-/// The full typed artifact of a program: one [`TypedNodes`] per source module.
-pub type TypedProgram = HashMap<ModuleSym, TypedNodes>;
-
-#[derive(Debug, Clone, Default)]
-pub struct TypeCheckOutput {
-    pub global_env: TypeEnv,
-    pub typed_program: TypedProgram,
+/// Checked schemes and syntax annotations, keyed by definition and effective receiver.
+#[derive(Debug, Default)]
+pub struct TypedProgram {
+    schemes: BTreeMap<Definition, PolyType>,
+    nodes: BTreeMap<Definition, TypedNodes>,
+    assumptions: BTreeMap<Root, MonoType>,
 }
 
-/// Performs type checking on a collection of modules using constraint-based inference.
+impl TypedProgram {
+    /// Return the scheme for a checked value or type, including generated forwarders.
+    pub fn scheme(&self, definition: Definition) -> Option<&PolyType> {
+        self.schemes.get(&definition)
+    }
+
+    /// Return the type assumed for an outstanding public value.
+    pub fn assumption(&self, root: Root) -> Option<&MonoType> {
+        self.assumptions.get(&root)
+    }
+
+    /// Return the syntax annotations for a checked written definition.
+    pub fn nodes(&self, definition: Definition) -> Option<&TypedNodes> {
+        self.nodes.get(&definition)
+    }
+
+    /// Iterate over the written definitions with syntax annotations.
+    pub fn iter(&self) -> impl Iterator<Item = (Definition, &TypedNodes)> {
+        self.nodes
+            .iter()
+            .map(|(&definition, nodes)| (definition, nodes))
+    }
+}
+
+/// Type-check linked definitions and their monomorphic value contracts.
 ///
-/// This function implements the main type checking algorithm that processes modules in
-/// dependency order, ensuring that each module's dependencies are fully typed before
-/// processing dependent modules.
-///
-/// # Algorithm Steps
-///
-/// For each module in topological dependency order:
-/// 1. **Type bind processing**: Immediately solve constraints and generalize type definitions
-/// 2. **Value bind processing**: For each bind, generate constraints, solve immediately, and generalize
-/// 3. **Module finalization**: Apply final substitutions and merge into global environment
-///
-/// This incremental approach ensures that each binding is available in its fully generalized
-/// form to subsequent bindings within the same module, maintaining consistency with cross-module usage.
+/// Only the entry receiver's public `main` gets entry-point effect handling.
+/// Use the report to determine whether the returned results are complete and valid.
 pub fn type_check(
-    db: &Db,
-    arena: &Bump,
+    program: &ResolvedProgram,
     str_interner: &mut StrInterner,
     lexicon: &BuiltinLexicon,
     report: &mut Report,
-    print_options: PrintOptions,
-) -> TypeCheckOutput {
-    let mut global_env = TypeEnv::new();
-    let mut class_env = TypeClassEnv::new();
-    let mut typed_program = TypedProgram::new();
+) -> TypedProgram {
+    let entry = str_interner
+        .lookup("main")
+        .and_then(|name| program.winner(program.entry, node::ValueName::new(name).into()));
+    let mut checker = ProgramTyper {
+        program,
+        entry,
+        results: TypedProgram::default(),
+        class_env: TypeClassEnv::new(),
+        str_interner,
+        lexicon,
+        report,
+    };
+    checker.check();
+    checker.results
+}
 
-    for view in db.all_modules() {
-        if view.is_composed() {
-            continue;
+/// Owns the inference results and shared class constraints for a single program.
+struct ProgramTyper<'a> {
+    program: &'a ResolvedProgram,
+    entry: Option<Definition>,
+    results: TypedProgram,
+    class_env: TypeClassEnv,
+    str_interner: &'a mut StrInterner,
+    lexicon: &'a BuiltinLexicon,
+    report: &'a mut Report,
+}
+
+impl ProgramTyper<'_> {
+    /// Prepare aliases and assumptions before checking bodies, then validate provisions.
+    fn check(&mut self) -> Option<()> {
+        for definition in self.program.definitions().filter(|&def| Self::is_type(def)) {
+            self.check_definition(definition)?;
         }
-
-        let mut subs = Substitution::empty(); // TODO better if this is bind local ?
-        let mut module_annotations = TypedNodes::new();
-        let mut module_env = TypeEnv::new();
-
-        for entry in view.type_order() {
-            let type_sym = entry.sym;
-            let id = entry.id;
-            let tree = view.tree().expect("source module has no tree");
-
-            let mut constraints = Constraints::new();
-
-            let typer = Typer::new(
-                id,
-                tree,
-                &module_env,
-                &global_env,
-                &view.nodes(),
-                &db.entry_points,
-                &mut constraints,
-                str_interner,
-                lexicon,
-            );
-
-            let Some((typed_nodes, _)) = typer.run(tree, report) else {
-                // If there are errors in type checking types, break out early
-                break;
-            };
-
-            if let Err((errs, loc)) = constraints.solve(&mut subs, &mut class_env) {
-                let diag = str_interner.with(&errs).into_diagnostic(loc);
-                report.add_diagnostic(diag);
-                break;
-            }
-
-            let type_ = typed_nodes
-                .get_opt(id)
-                .expect("typed metadata missing")
-                .clone()
-                .apply(&mut subs);
-
-            // TODO generalize ?
-
-            module_env.insert_type(type_sym, type_);
-            module_annotations.merge(typed_nodes);
+        self.prepare_assumptions()?;
+        for definition in self
+            .program
+            .definitions()
+            .filter(|&def| !Self::is_type(def))
+        {
+            self.check_definition(definition)?;
         }
-
-        if !report.is_empty() {
-            // If there are errors in type checking types, break out early
-            break;
-        }
-
-        for entry in view.value_order() {
-            let value_sym = entry.sym;
-            let id = entry.id;
-            let tree = view.tree().expect("source module has no tree");
-
-            let mut constraints = Constraints::new();
-
-            let typer = Typer::new(
-                id,
-                tree,
-                &module_env,
-                &global_env,
-                &view.nodes(),
-                &db.entry_points,
-                &mut constraints,
-                str_interner,
-                lexicon,
-            );
-
-            let Some((mut typed_nodes, cases)) = typer.run(tree, report) else {
-                // If there are errors in type checking types, break out early
-                break;
-            };
-
-            if let Err((errs, loc)) = constraints.solve(&mut subs, &mut class_env) {
-                let diag = str_interner.with(&errs).into_diagnostic(loc);
-                report.add_diagnostic(diag);
-                break;
-            }
-
-            // Apply the substitution to the typed nodes
-            typed_nodes.apply_mut(&mut subs);
-
-            // Check for exhaustiveness in case expressions
-            if let Err(errs) = exhaust_check_all(&cases, tree, &typed_nodes, tree) {
-                report.extend_diagnostics(errs.into_iter().map(Into::into));
-                break;
-            }
-
-            // Generalize immediately (making it available for subsequent binds)
-            let actual_t = typed_nodes
-                .get_opt(id)
-                .expect("typed metadata missing")
-                .to_mono()
-                .unwrap();
-            let poly_type = actual_t.generalize(&[]); // TODO should bound be something ? &type_env.bound_vars()
-            module_env.insert_value(value_sym, poly_type.clone());
-
-            // Update annotations with the final type
-            *typed_nodes.get_unchecked_mut(id) = poly_type;
-            module_annotations.merge(typed_nodes);
-        }
-
-        if !report.is_empty() {
-            // If there are errors in type checking values, break out early
-            break;
-        }
-
-        module_annotations.apply_mut(&mut subs);
-        global_env.merge(module_env);
-
-        let resolution_decorator = ResolutionDecorator(view.nodes());
-        let type_decorator = TypeDecorator(&module_annotations);
-        let decorators = Decorators::new()
-            .with(&resolution_decorator)
-            .with(&type_decorator);
-
-        let source_id = view.loc().path;
-        let tree = view.tree().expect("source module has no tree");
-
-        // TODO: tree.root_id() is wrong, need to find the correct root id for the module (should be the id of the module def)
-        let tree_printer = TreePrinter::new(tree, &str_interner, decorators, false);
-
-        trace!(
-            "{} SourceId {}, ModuleSym {}\n{}",
-            "Typed Abstract Syntax Tree".bold().bright_white(),
-            source_id,
-            view.sym(),
-            tree_printer.render(&tree.root_id(), print_options, arena)
-        );
-
-        typed_program.insert(view.sym(), module_annotations);
+        self.check_value_provisions()
     }
 
-    TypeCheckOutput {
-        global_env,
-        typed_program,
+    /// Keep type aliases and type forwarders in the first pass, still in dependency order.
+    fn is_type(definition: Definition) -> bool {
+        matches!(
+            definition.origin,
+            Origin::Written(DeclarationSite {
+                node: node::Bind::Type(_),
+                ..
+            }) | Origin::Forwarded {
+                key: node::AnyName::Type(_),
+                ..
+            }
+        )
+    }
+
+    /// Check a written declaration or copy the already checked scheme of an anchored provider.
+    fn check_definition(&mut self, definition: Definition) -> Option<()> {
+        let site = match definition.origin {
+            Origin::Written(site) => site,
+            Origin::Forwarded { provider, key } => {
+                let target = self.program.linker.forward_target(provider, key);
+                if let Some(scheme) = self.results.scheme(target).cloned() {
+                    self.results.schemes.insert(definition, scheme);
+                }
+                return Some(());
+            }
+        };
+        let tree = self.program.bound().tree(site.tree);
+        let (nodes, scheme) = match site.node {
+            node::Bind::Value(id) if tree.get(id).value.is_some() => {
+                let mut nodes = self.infer(definition, id)?;
+                let inferred = nodes.get_unchecked_mut::<_, PolyType>(id);
+                *inferred = inferred
+                    .as_mono()
+                    .expect("value inference returns a monotype")
+                    .generalize(&[]);
+                let scheme = inferred.clone();
+                (nodes, scheme)
+            }
+            node::Bind::Value(_) if self.results.scheme(definition).is_some() => return Some(()),
+            node::Bind::Type(id) => {
+                let nodes = self.infer(definition, id)?;
+                let scheme = nodes.get_unchecked(id).clone();
+                (nodes, scheme)
+            }
+            node::Bind::Module(id) if tree.get(id).ty.is_none() => return Some(()),
+            binding => {
+                let loc = match binding {
+                    node::Bind::Value(id) => *tree.get_span(id),
+                    node::Bind::Module(id) => *tree.get_span(id),
+                    node::Bind::ModuleType(id) => *tree.get_span(id),
+                    _ => unreachable!("a linked definition has valid syntax"),
+                };
+                self.report.add_diagnostic(Diagnostic::error(
+                    loc,
+                    "Typing this module contract or signature is not yet supported",
+                ));
+                return None;
+            }
+        };
+        self.results.schemes.insert(definition, scheme);
+        self.results.nodes.insert(definition, nodes);
+        Some(())
+    }
+
+    /// Infer one syntax subtree using the prepared reads of its declaration.
+    fn infer<T: 'static>(&mut self, definition: Definition, root: Id<T>) -> Option<TypedNodes>
+    where
+        Id<T>: Visitable<Loc>,
+    {
+        let Origin::Written(site) = definition.origin else {
+            unreachable!("only written definitions have syntax to infer");
+        };
+        let bound = self.program.bound();
+        let tree = bound.tree(site.tree);
+
+        // A value annotation introduces variables in scope for the implementation.
+        // Prepare both read lists for one visit so they share that scope.
+        let reads = [Part::Implementation, Part::Annotation]
+            .into_iter()
+            .filter_map(|part| self.program.reads(definition, part))
+            .flatten()
+            .map(|(id, target)| (*id, target))
+            .collect();
+        let inputs = TypingInputs {
+            checked: &self.results,
+            bindings: bound
+                .module(site.tree)
+                .expect("written definition has lexical bindings"),
+            reads,
+            is_entry: Some(definition) == self.entry,
+        };
+        let mut constraints = Constraints::new();
+        let (mut nodes, cases) = Typer::new(
+            root,
+            tree,
+            inputs,
+            &mut constraints,
+            self.str_interner,
+            self.lexicon,
+        )
+        .run(tree, self.report)?;
+        let mut subs = Substitution::empty();
+        if let Err((errors, loc)) = constraints.solve(&mut subs, &mut self.class_env) {
+            self.report
+                .add_diagnostic(self.str_interner.with(&errors).into_diagnostic(loc));
+            return None;
+        }
+        nodes.apply_mut(&mut subs);
+        if let Err(errors) = exhaust_check_all(&cases, tree, &nodes, tree) {
+            self.report
+                .extend_diagnostics(errors.into_iter().map(Into::into));
+            return None;
+        }
+        Some(nodes)
+    }
+
+    /// Interpret every value contract in its effective receiver and combine agreeing promises.
+    fn prepare_assumptions(&mut self) -> Option<()> {
+        for root in self.program.checked_members() {
+            if !matches!(root.key, node::AnyName::Value(_)) {
+                continue;
+            }
+            let member = self.program.member(root).expect("checked member exists");
+            let mut first: Option<(MonoType, Loc)> = None;
+            for &site in &member.obligations {
+                let (scheme, nodes, loc) = self.infer_contract(site, root.receiver)?;
+                if let Some((expected, earlier)) = &first {
+                    self.require_instance(&scheme, expected, loc)
+                        .map_err(|error| {
+                            self.report.add_diagnostic(
+                                error
+                                    .with_note("Retained value contracts disagree")
+                                    .with_trace_element(*earlier, "Other retained contract"),
+                            );
+                        })
+                        .ok()?;
+                } else {
+                    first = Some((scheme.ty.clone(), loc));
+                }
+                let definition = Definition {
+                    origin: Origin::Written(site),
+                    receiver: root.receiver,
+                };
+                self.results.schemes.insert(definition, scheme);
+                self.results.nodes.insert(definition, nodes);
+            }
+            if member.winner.is_none()
+                && let Some((assumption, _)) = first
+            {
+                self.results.assumptions.insert(root, assumption);
+            }
+        }
+        Some(())
+    }
+
+    /// Check the annotation of a public value requirement and require a closed monotype.
+    fn infer_contract(
+        &mut self,
+        site: DeclarationSite,
+        receiver: Receiver,
+    ) -> Option<(PolyType, TypedNodes, Loc)> {
+        let node::Bind::Value(id) = site.node else {
+            unreachable!("a value obligation comes from a value binding");
+        };
+        let tree = self.program.bound().tree(site.tree);
+        let annotation = tree
+            .get(id)
+            .ty_scheme
+            .expect("a value requirement has an annotation");
+        let loc = *tree.get_span(annotation);
+        let definition = Definition {
+            origin: Origin::Written(site),
+            receiver,
+        };
+        let mut nodes = self.infer(definition, annotation)?;
+        let scheme: PolyType = nodes.get_unchecked(annotation).clone();
+        if !scheme.forall.is_empty() || !scheme.free_vars().is_empty() {
+            self.report.add_diagnostic(Diagnostic::error(
+                loc,
+                "Value contracts must be closed monotypes in this typing pass",
+            ));
+            return None;
+        }
+        if let Err(error) = scheme.ty.check_kind(Kind::Type) {
+            self.report
+                .add_diagnostic(Diagnostic::error(loc, error.to_string()));
+            return None;
+        }
+        nodes.set(id, scheme.clone());
+        Some((scheme, nodes, loc))
+    }
+
+    /// Validate every retained contract, including those on unused or forwarded winners.
+    fn check_value_provisions(&mut self) -> Option<()> {
+        for root in self.program.checked_members() {
+            if !matches!(root.key, node::AnyName::Value(_)) {
+                continue;
+            }
+            let member = self.program.member(root).expect("checked member exists");
+            let Some(winner) = self.program.winner(root.receiver, root.key) else {
+                continue;
+            };
+            let scheme = self
+                .results
+                .scheme(winner)
+                .expect("checked value winner has a scheme");
+            for &site in &member.obligations {
+                let contract = Definition {
+                    origin: Origin::Written(site),
+                    receiver: root.receiver,
+                };
+                let expected = &self
+                    .results
+                    .scheme(contract)
+                    .expect("retained contract was checked")
+                    .ty;
+                let node::Bind::Value(id) = site.node else {
+                    unreachable!("a value obligation comes from a value binding");
+                };
+                let tree = self.program.bound().tree(site.tree);
+                let loc = *tree.get_span(
+                    tree.get(id)
+                        .ty_scheme
+                        .expect("an obligation has an annotation"),
+                );
+                if let Err(error) = self.require_instance(scheme, expected, loc) {
+                    let mut error = error
+                        .with_note("The winning value does not satisfy this retained contract");
+                    if error.loc != loc {
+                        error = error.with_trace_element(loc, "Retained contract being checked");
+                    }
+                    self.report.add_diagnostic(error);
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Specialize a provision to a closed promise without changing its published scheme.
+    /// Check inherited type classes after unification has determined the instance.
+    fn require_instance(
+        &self,
+        scheme: &PolyType,
+        expected: &MonoType,
+        loc: Loc,
+    ) -> Result<(), Diagnostic> {
+        let mut classes = Vec::new();
+        let actual = scheme.instantiate(|from, to| {
+            if let Some(required) = self.class_env.get(&from) {
+                classes.extend(required.iter().map(|&class| (to, class)));
+            }
+        });
+        let mut constraints = Constraints::new();
+        constraints.constrain_equal(expected.clone(), actual, loc);
+        for (variable, (class, origin)) in classes {
+            constraints.check_class(class, MonoType::Var(variable), origin);
+        }
+        constraints
+            .solve(&mut Substitution::empty(), &mut TypeClassEnv::new())
+            .map_err(|(errors, loc)| self.str_interner.with(&errors).into_diagnostic(loc))
     }
 }

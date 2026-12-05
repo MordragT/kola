@@ -1,3 +1,4 @@
+use kola_span::Located;
 use kola_subst::Substitutable;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -26,7 +27,11 @@ impl CheckKind for ListType {
 }
 
 impl CheckClass for ListType {
-    fn check_class(&self, with: TypeClass, _env: &mut TypeClassEnv) -> Result<(), TypeClassError> {
+    fn check_class(
+        &self,
+        (with, _): Located<TypeClass>,
+        _env: &mut TypeClassEnv,
+    ) -> Result<(), TypeClassError> {
         match with {
             TypeClass::Addable | TypeClass::Comparable | TypeClass::Equatable => Ok(()),
             _ => Err(TypeClassError {

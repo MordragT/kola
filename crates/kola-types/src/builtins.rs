@@ -1,10 +1,13 @@
-use kola_builtins::{BuiltinId, BuiltinLabel, BuiltinLexicon, BuiltinTag};
-use kola_types::{
+//! Type schemes for built-in values.
+
+use crate::{
     kind::Kind,
     types::{Label, LabelOrVar, LabeledType, MonoType, PolyType, Row, TypeVar},
 };
+use kola_builtins::{BuiltinId, BuiltinLabel, BuiltinLexicon, BuiltinTag};
 
-pub fn builtin_type(id: BuiltinId, lexicon: &BuiltinLexicon) -> PolyType {
+/// Construct the type scheme for a built-in value.
+pub fn value_scheme(id: BuiltinId, lexicon: &BuiltinLexicon) -> PolyType {
     let func = MonoType::func;
     let list = MonoType::list;
     let rec = MonoType::record;

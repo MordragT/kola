@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+kola-builtins.workspace = true
 kola-collections.workspace = true
 kola-print.workspace = true
-kola-resolver.workspace = true
 kola-span.workspace = true
 kola-subst.workspace = true
 kola-tree.workspace = true

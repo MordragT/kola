@@ -1,3 +1,4 @@
+use kola_span::Located;
 use kola_subst::{Substitutable, merge};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -238,7 +239,11 @@ impl CheckKind for Row {
 }
 
 impl CheckClass for Row {
-    fn check_class(&self, with: TypeClass, _env: &mut TypeClassEnv) -> Result<(), TypeClassError> {
+    fn check_class(
+        &self,
+        (with, _): Located<TypeClass>,
+        _env: &mut TypeClassEnv,
+    ) -> Result<(), TypeClassError> {
         match with {
             _ => Err(TypeClassError {
                 expected: with,

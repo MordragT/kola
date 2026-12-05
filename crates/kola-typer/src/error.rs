@@ -75,7 +75,7 @@ impl DisplayWith<StrInterner> for TypeError {
                 )?;
                 cause.fmt(f, interner)
             }
-            TypeError::CannotConstrainClass(e) => e.fmt(f),
+            TypeError::CannotConstrainClass(e) => write!(f, "{e}"),
             TypeError::CannotConstrainKind(e) => e.fmt(f),
             TypeError::KindMismatch { expected, actual } => {
                 writeln!(f, "Kind Mismatch: Expected {} but got {}", expected, actual)

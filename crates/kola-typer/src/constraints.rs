@@ -4,7 +4,7 @@ use kola_span::{Loc, Located};
 use kola_subst::Substitutable;
 use kola_types::{
     class::{CheckClass, TypeClass, TypeClassEnv},
-    subst::Substitution,
+    subst::{BoundVars, Substitution},
     types::{MonoType, TypeVar},
 };
 use log::trace;
@@ -145,7 +145,7 @@ impl Constraints {
                     trace!("CLASS: {} :: {}", actual, expected);
 
                     actual
-                        .check_class(expected, class_env)
+                        .check_class((expected, span), class_env)
                         .map_err(|e| (Errors::unit(e.into()), span))?;
                 }
                 Constraint::Equal {
@@ -262,6 +262,20 @@ impl Constraints {
 
                     s.insert(result, MonoType::Record(Box::new(result_t)));
                 }
+            }
+        }
+
+        // A substitution may move a requirement to another variable or give it
+        // a concrete type. In either case keep the span that introduced it.
+        for variable in s.bound_vars() {
+            let Some(requirements) = class_env.swap_remove(&variable) else {
+                continue;
+            };
+            let actual = MonoType::Var(variable).apply(s);
+            for requirement in requirements {
+                actual
+                    .check_class(requirement, class_env)
+                    .map_err(|error| (Errors::unit(error.into()), requirement.1))?;
             }
         }
 

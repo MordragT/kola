@@ -298,7 +298,7 @@ impl Declarations {
 
 /// A module-relevant read within the tree of its enclosing declaration.
 /// Qualified terminals lead to their own path. Only standalone operands get a path entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReferenceId {
     Value(Id<QualifiedExpr>),
     Type(Id<QualifiedType>),
@@ -342,6 +342,15 @@ pub struct ModuleBindings {
 }
 
 impl ModuleBindings {
+    /// An empty set of bindings with no declarations or references.
+    /// Used in tests and contexts where no module-relevant reads are expected.
+    pub fn empty() -> Self {
+        Self {
+            declarations: Declarations::default(),
+            references: References::default(),
+        }
+    }
+
     /// Borrow the typed relations, including their occupied IDs and rows, for traversal.
     pub fn references(&self) -> &References {
         &self.references

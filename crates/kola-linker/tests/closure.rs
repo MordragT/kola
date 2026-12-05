@@ -180,3 +180,40 @@ fn operand_demands_the_selected_module_contract() {
         })
     ));
 }
+
+/// Only signatures demand closure of their external type dependencies.
+#[test]
+fn rejects_signature_dependencies_on_assumed_modules() {
+    for (signature, chain_length) in [
+        ("module type S = { read : backend::Item }", 1),
+        ("type T = backend::Item, module type S = { read : T }", 2),
+        ("type T = backend::Item, module child : { read : T }", 2),
+    ] {
+        let (bound, entry, mut names) = bind(
+            &format!("{{ module api = {{ module backend : {{}}, {signature} }} }}"),
+            &[],
+        );
+        let backend = ModuleName::new(names.intern("backend"));
+        let linker = Linker::new(bound).unwrap();
+        let Err(LinkError::OpenSignature { cause }) = linker.resolve(entry.file) else {
+            panic!("expected an open signature for {signature}");
+        };
+        assert_eq!(cause.path.len(), chain_length, "{cause:?}");
+        assert_eq!(cause.outstanding.key, backend.into());
+        assert_eq!(cause.outstanding.receiver, cause.path[0].receiver);
+        assert!(matches!(cause.read.node, ReferenceId::Type(_)));
+    }
+}
+
+/// A signature can read a closed alias even when its surrounding module is open.
+/// Other declarations may interpret a symbolic type projection.
+#[test]
+fn allows_closed_signature_dependencies_and_symbolic_body_types() {
+    let source = "{ module api = {
+        module backend : {}, type Closed = Num, type Open = backend::Item,
+        module type S = { read : Closed }, module child : S,
+        value : Open
+    } }";
+    let (bound, entry, _) = bind(source, &[]);
+    Linker::new(bound).unwrap().resolve(entry.file).unwrap();
+}

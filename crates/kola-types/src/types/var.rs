@@ -1,3 +1,4 @@
+use kola_span::Located;
 use kola_subst::Substitutable;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -93,10 +94,14 @@ impl CheckKind for TypeVar {
 }
 
 impl CheckClass for TypeVar {
-    fn check_class(&self, with: TypeClass, env: &mut TypeClassEnv) -> Result<(), TypeClassError> {
+    fn check_class(
+        &self,
+        requirement: Located<TypeClass>,
+        env: &mut TypeClassEnv,
+    ) -> Result<(), TypeClassError> {
         env.entry(*self)
-            .and_modify(|constraint| constraint.push(with))
-            .or_insert_with(|| vec![with]);
+            .and_modify(|constraint| constraint.push(requirement))
+            .or_insert_with(|| vec![requirement]);
         Ok(())
     }
 }

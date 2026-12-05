@@ -1,5 +1,6 @@
 use std::fmt;
 
+use kola_builtins::BuiltinType;
 use kola_subst::Substitutable;
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +26,29 @@ impl PolyType {
         Self {
             forall: Vec::new(),
             ty,
+        }
+    }
+
+    /// Construct the scheme of a built-in type with fresh quantified variables.
+    pub fn from_builtin(builtin: BuiltinType) -> Self {
+        match builtin {
+            BuiltinType::Unit => Self::from_mono(MonoType::UNIT),
+            BuiltinType::Bool => Self::from_mono(MonoType::BOOL),
+            BuiltinType::Num => Self::from_mono(MonoType::NUM),
+            BuiltinType::Char => Self::from_mono(MonoType::CHAR),
+            BuiltinType::Str => Self::from_mono(MonoType::STR),
+            BuiltinType::List => {
+                let var = TypeVar::new(Kind::Type);
+                Self::new(vec![var], MonoType::list(MonoType::Var(var)))
+            }
+            BuiltinType::Type => {
+                let var = TypeVar::new(Kind::Type);
+                Self::new(vec![var], MonoType::wit(MonoType::Var(var)))
+            }
+            BuiltinType::Label => {
+                let var = TypeVar::new(Kind::Label);
+                Self::new(vec![var], MonoType::wit(MonoType::label(var)))
+            }
         }
     }
 

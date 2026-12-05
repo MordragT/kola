@@ -4,15 +4,16 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+kola-binder.workspace = true
 kola-builtins.workspace = true
 kola-collections.workspace = true
+kola-linker.workspace = true
 kola-print.workspace = true
 kola-span.workspace = true
 kola-subst.workspace = true
 kola-relations.workspace = true
 kola-tree.workspace = true
 kola-types.workspace = true
-kola-resolver.workspace = true
 kola-utils.workspace = true
 kola-interner.workspace = true
 thiserror.workspace = true
@@ -24,3 +25,6 @@ enumset.workspace = true
 
 # This should be removed as soon as the unfification is rewritten to an iterative algorithm.
 stacker = "0.1"
+
+[dev-dependencies]
+kola-syntax.workspace = true

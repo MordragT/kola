@@ -59,10 +59,24 @@ impl<'a> ModuleBinder<'a> {
         }
     }
 
-    /// Walk reachable declarations from the literal root and return their recorded reads.
-    pub fn bind(mut self, tree: &Tree) -> References {
-        let _ = self.visit_module_body(tree.root_id(), tree);
+    /// Walk a syntax subtree and return its recorded bindings.
+    pub fn bind<T>(mut self, root: Id<T>, tree: &Tree) -> References
+    where
+        Id<T>: Visitable<Loc>,
+    {
+        let _ = root.visit_by(&mut self, tree);
         self.references
+    }
+
+    /// Store the declaration's reads before visiting its sibling.
+    fn finish_declaration(&mut self, declaration: Bind, annotation: Vec<ReferenceId>) {
+        self.references.by_declaration.insert(
+            declaration,
+            DeclarationReferences {
+                implementation: std::mem::take(&mut self.reads),
+                annotation,
+            },
+        );
     }
 
     /// Qualify a tree-local node ID with its file and module.
@@ -314,47 +328,47 @@ impl Visitor<Loc> for ModuleBinder<'_> {
         self.walk_record_field_pat(id, tree)
     }
 
-    /// Finish each declaration's lists before visiting its sibling. Inline literals
-    /// are separate trees and get their own visitor.
-    fn visit_bind(&mut self, id: Id<Bind>, tree: &Tree) -> Walk {
-        let declaration = *tree.get(id);
-        let mut annotation = Vec::new();
-        match declaration {
-            Bind::Value(id) => {
-                let decl = tree.get(id);
-                let depth = self.types.depth();
-                if let Some(scheme) = decl.ty_scheme {
-                    // Quantifiers from the annotation also scope over the RHS.
-                    self.walk_type_scheme(scheme, tree)?;
-                    annotation = std::mem::take(&mut self.reads);
-                }
-                if let Some(value) = decl.value {
-                    self.visit_expr(value, tree)?;
-                }
-                self.types.restore_depth(depth);
-            }
-            Bind::Module(id) => {
-                let decl = tree.get(id);
-                if let Some(signature) = decl.ty {
-                    self.visit_module_type(signature, tree)?;
-                    annotation = std::mem::take(&mut self.reads);
-                }
-                if let Some(expr) = decl.value {
-                    self.visit_module_expr(expr, tree)?;
-                }
-            }
-            Bind::Type(_) | Bind::ModuleType(_) => self.walk_bind(id, tree)?,
-            Bind::Error(_) => return ControlFlow::Continue(()),
+    /// Keep annotation quantifiers in scope throughout the value body.
+    fn visit_value_bind(&mut self, id: Id<ValueBind>, tree: &Tree) -> Walk {
+        let decl = tree.get(id);
+        let depth = self.types.depth();
+        if let Some(scheme) = decl.ty_scheme {
+            self.walk_type_scheme(scheme, tree)?;
         }
+        let annotation = std::mem::take(&mut self.reads);
+        if let Some(value) = decl.value {
+            self.visit_expr(value, tree)?;
+        }
+        self.types.restore_depth(depth);
+        self.finish_declaration(Bind::Value(id), annotation);
+        ControlFlow::Continue(())
+    }
 
-        let implementation = std::mem::take(&mut self.reads);
-        self.references.by_declaration.insert(
-            declaration,
-            DeclarationReferences {
-                implementation,
-                annotation,
-            },
-        );
+    /// Keep the signature reads separate from the module operands.
+    fn visit_module_bind(&mut self, id: Id<ModuleBind>, tree: &Tree) -> Walk {
+        let decl = tree.get(id);
+        if let Some(signature) = decl.ty {
+            self.visit_module_type(signature, tree)?;
+        }
+        let annotation = std::mem::take(&mut self.reads);
+        if let Some(expr) = decl.value {
+            self.visit_module_expr(expr, tree)?;
+        }
+        self.finish_declaration(Bind::Module(id), annotation);
+        ControlFlow::Continue(())
+    }
+
+    /// Bind the scheme that defines a type.
+    fn visit_type_bind(&mut self, id: Id<TypeBind>, tree: &Tree) -> Walk {
+        self.walk_type_bind(id, tree)?;
+        self.finish_declaration(Bind::Type(id), Vec::new());
+        ControlFlow::Continue(())
+    }
+
+    /// Bind the signature that defines a module type.
+    fn visit_module_type_bind(&mut self, id: Id<ModuleTypeBind>, tree: &Tree) -> Walk {
+        self.walk_module_type_bind(id, tree)?;
+        self.finish_declaration(Bind::ModuleType(id), Vec::new());
         ControlFlow::Continue(())
     }
 

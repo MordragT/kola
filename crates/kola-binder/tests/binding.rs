@@ -351,3 +351,62 @@ fn reference_lists_follow_declaration_and_annotation_boundaries() {
             .is_empty()
     );
 }
+
+/// Binding a concrete declaration ID preserves the annotation's lexical scope in its body.
+#[test]
+fn binds_value_declaration_directly() {
+    let fixture = Fixture::parse("{ f : forall a . a -> a = fn x : a => x }");
+    let source = &fixture.trees[&fixture.file];
+    let tree = source.root_tree();
+    let tree_id = TreeId::new(fixture.file, source.root);
+    let value = RelationIds::<ValueBind>::ids(tree).next().unwrap();
+    let bindings = Binder::bind_node(tree, value, tree_id, &fixture.names).unwrap();
+    let var = RelationIds::<TypeVarBind>::ids(tree).next().unwrap();
+    for ty in RelationIds::<QualifiedType>::ids(tree) {
+        assert_eq!(
+            bindings.type_reference(ty),
+            Some(&BoundType::Local(tree_id.site(var))),
+        );
+    }
+    assert!(
+        bindings
+            .declaration_references(Bind::Value(value))
+            .is_some()
+    );
+}
+
+/// The decorator shows lexical binding categories and leaves undecorated syntax printable.
+#[test]
+fn renders_bound_names() {
+    use kola_binder::print::BindingDecorator;
+    use kola_print::prelude::*;
+    use kola_tree::print::{Decorators, TreePrinter};
+
+    let fixture = Fixture::parse(
+        "{ module api = { n = 1 }, private x = 1, fn_value : Num -> Num = fn arg => arg,
+           answer = x, from_api = api::n }",
+    );
+    let program = Binder::new(fixture.trees, &fixture.names).bind().unwrap();
+    let root = program.root(fixture.file).unwrap();
+    let tree = program.tree(root);
+    let binding = BindingDecorator(program.module(root).unwrap());
+    let printer = TreePrinter::new(
+        tree,
+        &fixture.names,
+        Decorators::new().with(&binding),
+        false,
+    );
+    let rendered = printer.render(&tree.root_id(), PrintOptions::default(), &Bump::new());
+    for annotation in [
+        "builtin Num",
+        "local value",
+        "private value",
+        "public module head",
+        "qualified value",
+    ] {
+        assert!(
+            rendered.contains(annotation),
+            "missing {annotation:?} in {rendered}"
+        );
+    }
+}

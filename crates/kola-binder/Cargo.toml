@@ -5,6 +5,7 @@ edition = "2024"
 description = "Source-level name binding for Kola"
 
 [dependencies]
+kola-print.workspace = true
 kola-relations.workspace = true
 kola-tree.workspace = true
 kola-interner.workspace = true

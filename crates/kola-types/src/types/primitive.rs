@@ -1,3 +1,4 @@
+use kola_span::Located;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -36,7 +37,11 @@ impl CheckKind for PrimitiveType {
 }
 
 impl CheckClass for PrimitiveType {
-    fn check_class(&self, with: TypeClass, _env: &mut TypeClassEnv) -> Result<(), TypeClassError> {
+    fn check_class(
+        &self,
+        (with, _): Located<TypeClass>,
+        _env: &mut TypeClassEnv,
+    ) -> Result<(), TypeClassError> {
         match self {
             PrimitiveType::Unit => Err(TypeClassError {
                 expected: with,

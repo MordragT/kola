@@ -1,5 +1,6 @@
 use derive_more::From;
 use enum_as_inner::EnumAsInner;
+use kola_span::Located;
 use kola_subst::Substitutable;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -98,18 +99,22 @@ impl CheckKind for MonoType {
 }
 
 impl CheckClass for MonoType {
-    fn check_class(&self, with: TypeClass, env: &mut TypeClassEnv) -> Result<(), TypeClassError> {
+    fn check_class(
+        &self,
+        requirement: Located<TypeClass>,
+        env: &mut TypeClassEnv,
+    ) -> Result<(), TypeClassError> {
         match self {
-            Self::Primitive(b) => b.check_class(with, env),
-            Self::Func(f) => f.check_class(with, env),
-            Self::List(l) => l.check_class(with, env),
-            Self::Record(r) => r.check_class(with, env),
-            Self::Variant(v) => v.check_class(with, env),
-            Self::Row(r) => r.check_class(with, env),
-            Self::Wit(w) => w.check_class(with, env),
-            Self::Var(v) => v.check_class(with, env),
+            Self::Primitive(b) => b.check_class(requirement, env),
+            Self::Func(f) => f.check_class(requirement, env),
+            Self::List(l) => l.check_class(requirement, env),
+            Self::Record(r) => r.check_class(requirement, env),
+            Self::Variant(v) => v.check_class(requirement, env),
+            Self::Row(r) => r.check_class(requirement, env),
+            Self::Wit(w) => w.check_class(requirement, env),
+            Self::Var(v) => v.check_class(requirement, env),
             Self::Label(_) => Err(TypeClassError {
-                expected: with,
+                expected: requirement.0,
                 actual: self.clone().into(),
             }),
         }
