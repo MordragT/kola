@@ -3,7 +3,11 @@ name = "kola-syntax"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+fixture = ["dep:kola-fixture"]
+
 [dependencies]
+kola-fixture = { workspace = true, optional = true }
 kola-tree.workspace = true
 kola-combinators.workspace = true
 kola-print.workspace = true

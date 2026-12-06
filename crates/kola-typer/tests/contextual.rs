@@ -1,65 +1,33 @@
 //! Exercise contextual type checking through parsing, binding, and linking.
 
-use camino::Utf8PathBuf;
-use kola_binder::Binder;
-use kola_builtins::BuiltinLexicon;
 use kola_interner::StrInterner;
-use kola_linker::{Linker, Origin, Receiver, ResolvedProgram, Root};
-use kola_span::{Report, SourceManager, io::MockFileSystem};
-use kola_syntax::{
-    lexer::try_tokenize,
-    parser::{ParseInput, parse},
-};
-use kola_tree::{
-    node::{Bind, ModuleName, ValueName},
-    prelude::*,
-};
-use kola_typer::driver::type_check;
+use kola_linker::{Origin, Receiver, ResolvedProgram, Root};
+use kola_tree::node::{Bind, ModuleName, ValueName};
+use kola_typer::fixture::{CheckedProject, Outcome, Pass, Project, ProjectRun, type_check_project};
 use kola_types::types::{MonoType, PolyType};
-use std::sync::Arc;
 
-/// Build the same source definitions with an optional annotation inherited by the override.
-fn program(annotation: &str, replacement: &str) -> (ResolvedProgram, StrInterner, BuiltinLexicon) {
-    link(&format!(
+/// Type-check a single-file fixture through the public typer entry point.
+fn check(source: &str) -> ProjectRun<CheckedProject> {
+    type_check_project(&Project::new("test.kl", source))
+}
+
+/// Check the same definitions with an optional annotation inherited by the override.
+fn program(annotation: &str, replacement: &str) -> ProjectRun<CheckedProject> {
+    check(&format!(
         "{{ module base = {{ x = 1, private helper = x, result {annotation} = helper }},
             module changed = {{ x = {replacement} }} over base }}"
     ))
 }
 
-/// Parse, bind, and structurally validate a source fixture.
-fn link(source: &str) -> (ResolvedProgram, StrInterner, BuiltinLexicon) {
-    let path = Utf8PathBuf::from("test.kl");
-    let mut fs = MockFileSystem::new();
-    fs.add_file(path.clone(), source.to_owned());
-    let mut sources = SourceManager::new(Arc::new(fs));
-    let lexer = try_tokenize(&mut sources, &path).unwrap();
-    let file = lexer.root_id;
-    let mut names = StrInterner::default();
-    let lexicon = BuiltinLexicon::new(&mut names);
-    let mut report = Report::new();
-    let mut trees = TreeMap::new();
-    for (id, tokens) in lexer.token_map {
-        let parsed = parse(ParseInput::new(id, tokens, &mut names), &mut report);
-        assert!(report.is_empty(), "{report:?}");
-        trees.insert(id, parsed.tree.unwrap());
-    }
-    let bound = Binder::new(trees, &names).bind().unwrap();
-    (
-        Linker::new(bound).unwrap().resolve(file).unwrap(),
-        names,
-        lexicon,
-    )
-}
-
 /// The helper's one source node has two independently stored inferred types.
 #[test]
 fn inherited_helper_gets_one_type_per_receiver() {
-    let (program, mut names, lexicon) = program("", r#""text""#);
-    let mut report = Report::new();
-    let checked = type_check(&program, &mut names, &lexicon, &mut report);
-    assert!(report.is_empty(), "{report:?}");
+    let (checked, context) = program("", r#""text""#).expect("fixture type-checks");
+    let program = &checked.linked;
+    let typed = &checked.typed;
+    let names = &context.names;
     let helper = ValueName::new(names.lookup("helper").unwrap());
-    let helpers: Vec<_> = checked
+    let helpers: Vec<_> = typed
         .iter()
         .filter_map(|(definition, nodes)| {
             let Origin::Written(site) = definition.origin else {
@@ -73,7 +41,7 @@ fn inherited_helper_gets_one_type_per_receiver() {
                 return None;
             }
             let annotated = nodes.get_unchecked::<_, PolyType>(id).to_mono().unwrap();
-            let scheme = checked.scheme(definition).unwrap().to_mono().unwrap();
+            let scheme = typed.scheme(definition).unwrap().to_mono().unwrap();
             assert_eq!(annotated, scheme);
             Some((site, scheme))
         })
@@ -89,9 +57,16 @@ fn inherited_helper_gets_one_type_per_receiver() {
 /// The override's helper type conflicts with the annotation on the inherited result.
 #[test]
 fn inherited_annotation_is_checked_in_the_effective_receiver() {
-    let (program, mut names, lexicon) = program(": Num", r#""text""#);
-    let mut report = Report::new();
-    let checked = type_check(&program, &mut names, &lexicon, &mut report);
+    let run = program(": Num", r#""text""#);
+    let report = run.context.report(Pass::TypeCheck).expect("typing ran");
+    let Outcome::Stopped {
+        partial: Some(checked),
+    } = run.outcome
+    else {
+        panic!("expected a partial typed program");
+    };
+    let program = &checked.linked;
+    let names = &run.context.names;
     assert!(
         !report.is_empty(),
         "expected the inherited Num annotation to reject Str"
@@ -117,18 +92,18 @@ fn inherited_annotation_is_checked_in_the_effective_receiver() {
         report.diagnostics[0].loc,
         *program.bound().tree(site.tree).get_span(id),
     );
-    assert!(checked.nodes(definition).is_none());
+    assert!(checked.typed.nodes(definition).is_none());
 }
 
 /// The same inherited annotation accepts an override with a compatible type.
 #[test]
 fn inherited_annotation_accepts_a_compatible_override() {
-    let (program, mut names, lexicon) = program(": Num", "2");
-    let mut report = Report::new();
-    let checked = type_check(&program, &mut names, &lexicon, &mut report);
-    assert!(report.is_empty(), "{report:?}");
+    let (checked, context) = program(": Num", "2").expect("fixture type-checks");
+    let program = &checked.linked;
+    let typed = &checked.typed;
+    let names = &context.names;
     let result = ValueName::new(names.lookup("result").unwrap());
-    let instances = checked
+    let instances = typed
         .iter()
         .filter(|(def, _)| {
             let Origin::Written(site) = def.origin else {
@@ -161,16 +136,17 @@ fn named_receiver(program: &ResolvedProgram, names: &StrInterner, name: &str) ->
 /// The open source reads its promise and the filled receiver reads the winner.
 #[test]
 fn value_requirement_supports_an_open_source_and_a_filled_receiver() {
-    let (program, mut names, lexicon) = link(
+    let (checked, context) = check(
         "{ module api = { required : Num, answer = required },
            module ready = api with { required = 1 },
            result = ready::answer }",
-    );
-    let mut report = Report::new();
-    let typed = type_check(&program, &mut names, &lexicon, &mut report);
-    assert!(report.is_empty(), "{report:?}");
-    let api = named_receiver(&program, &names, "api");
-    let ready = named_receiver(&program, &names, "ready");
+    )
+    .expect("fixture type-checks");
+    let program = &checked.linked;
+    let typed = &checked.typed;
+    let names = &context.names;
+    let api = named_receiver(program, names, "api");
+    let ready = named_receiver(program, names, "ready");
     let required = ValueName::new(names.lookup("required").unwrap()).into();
     let answer = ValueName::new(names.lookup("answer").unwrap()).into();
     let root = Root {
@@ -198,17 +174,18 @@ fn value_requirement_supports_an_open_source_and_a_filled_receiver() {
 /// Interpret the same contract against the alias winner in each receiver.
 #[test]
 fn retained_value_contract_follows_an_overridden_type_alias() {
-    let (program, mut names, lexicon) = link(
+    let (checked, context) = check(
         "{ module api = { type T = Num, required : T, answer = required },
            module ready = { type T = Str, required = \"text\" } over api,
            result = ready::answer }",
-    );
-    let mut report = Report::new();
-    let typed = type_check(&program, &mut names, &lexicon, &mut report);
-    assert!(report.is_empty(), "{report:?}");
+    )
+    .expect("fixture type-checks");
+    let program = &checked.linked;
+    let typed = &checked.typed;
+    let names = &context.names;
     let answer = ValueName::new(names.lookup("answer").unwrap()).into();
     for (name, expected) in [("api", MonoType::NUM), ("ready", MonoType::STR)] {
-        let receiver = named_receiver(&program, &names, name);
+        let receiver = named_receiver(program, names, name);
         let definition = program.winner(receiver, answer).unwrap();
         assert_eq!(
             typed.scheme(definition).unwrap().as_mono().unwrap(),
@@ -224,11 +201,10 @@ fn rejects_a_wrong_provision_even_when_unused() {
         "module wrong = api with { required = \"text\" }",
         "module wrong = api using { required = \"text\" }",
     ] {
-        let (program, mut names, lexicon) = link(&format!(
+        let run = check(&format!(
             "{{ module api = {{ required : Num, answer = required }}, {composition} }}"
         ));
-        let mut report = Report::new();
-        type_check(&program, &mut names, &lexicon, &mut report);
+        let report = run.context.report(Pass::TypeCheck).expect("typing ran");
         let [diagnostic] = report.diagnostics.as_slice() else {
             panic!("expected one conformance diagnostic: {report:?}");
         };
@@ -245,10 +221,8 @@ fn rejects_a_wrong_provision_even_when_unused() {
 /// The contract family must agree while the member remains open.
 #[test]
 fn rejects_incompatible_contracts_without_a_winner() {
-    let (program, mut names, lexicon) =
-        link("{ module api = { required : Num } with { required : Str } }");
-    let mut report = Report::new();
-    type_check(&program, &mut names, &lexicon, &mut report);
+    let run = check("{ module api = { required : Num } with { required : Str } }");
+    let report = run.context.report(Pass::TypeCheck).expect("typing ran");
     let [diagnostic] = report.diagnostics.as_slice() else {
         panic!("expected one conflicting-contract diagnostic: {report:?}");
     };
@@ -264,9 +238,8 @@ fn rejects_incompatible_contracts_without_a_winner() {
 /// An annotation-only private binding has no public contract to prepare.
 #[test]
 fn diagnoses_value_without_a_prepared_contract() {
-    let (program, mut names, lexicon) = link("{ private required : Num }");
-    let mut report = Report::new();
-    type_check(&program, &mut names, &lexicon, &mut report);
+    let run = check("{ private required : Num }");
+    let report = run.context.report(Pass::TypeCheck).expect("typing ran");
     let [diagnostic] = report.diagnostics.as_slice() else {
         panic!("expected one missing-contract diagnostic: {report:?}");
     };
@@ -279,15 +252,16 @@ fn diagnoses_value_without_a_prepared_contract() {
 /// A polymorphic provider can specialize to a closed promise without losing its public scheme.
 #[test]
 fn checks_a_monomorphic_contract_against_a_polymorphic_winner() {
-    let (program, mut names, lexicon) = link(
+    let (checked, context) = check(
         "{ module api = { xs : List Num },
            module ready = api using { xs = [] },
            result = ready::xs }",
-    );
-    let mut report = Report::new();
-    let typed = type_check(&program, &mut names, &lexicon, &mut report);
-    assert!(report.is_empty(), "{report:?}");
-    let ready = named_receiver(&program, &names, "ready");
+    )
+    .expect("fixture type-checks");
+    let program = &checked.linked;
+    let typed = &checked.typed;
+    let names = &context.names;
+    let ready = named_receiver(program, names, "ready");
     let xs = ValueName::new(names.lookup("xs").unwrap()).into();
     assert_eq!(
         typed
@@ -302,9 +276,8 @@ fn checks_a_monomorphic_contract_against_a_polymorphic_winner() {
 /// A quantified promise gets an explicit diagnostic until rigid conformance is available.
 #[test]
 fn rejects_quantified_contracts_in_the_monomorphic_slice() {
-    let (program, mut names, lexicon) = link("{ module api = { f : forall a . a -> a } }");
-    let mut report = Report::new();
-    type_check(&program, &mut names, &lexicon, &mut report);
+    let run = check("{ module api = { f : forall a . a -> a } }");
+    let report = run.context.report(Pass::TypeCheck).expect("typing ran");
     assert_eq!(
         report.diagnostics[0].message,
         "Value contracts must be closed monotypes in this typing pass"
@@ -316,9 +289,8 @@ fn rejects_quantified_contracts_in_the_monomorphic_slice() {
 fn rejects_a_contract_that_violates_the_winners_type_class() {
     let source = "{ module api = { check : Bool -> Bool },
                     module provided = api with { check = fn x => x < x } }";
-    let (program, mut names, lexicon) = link(source);
-    let mut report = Report::new();
-    type_check(&program, &mut names, &lexicon, &mut report);
+    let run = check(source);
+    let report = run.context.report(Pass::TypeCheck).expect("typing ran");
     let [diagnostic] = report.diagnostics.as_slice() else {
         panic!("expected a class constraint diagnostic: {report:?}");
     };
@@ -342,9 +314,8 @@ fn rejects_a_contract_that_violates_the_winners_type_class() {
 #[test]
 fn instantiated_class_error_points_to_the_original_operator() {
     let source = "{ check = fn x => x < x, rejected = (check true) }";
-    let (program, mut names, lexicon) = link(source);
-    let mut report = Report::new();
-    type_check(&program, &mut names, &lexicon, &mut report);
+    let run = check(source);
+    let report = run.context.report(Pass::TypeCheck).expect("typing ran");
     let [diagnostic] = report.diagnostics.as_slice() else {
         panic!("expected one class constraint diagnostic: {report:?}");
     };
@@ -358,16 +329,17 @@ fn instantiated_class_error_points_to_the_original_operator() {
 #[test]
 fn nested_value_assumptions_survive_deep_linking() {
     for op in ["with", "using"] {
-        let (program, mut names, lexicon) = link(&format!(
+        let (checked, context) = check(&format!(
             "{{ module client = {{ module child = {{ n : Num }}, answer = child::n }},
                 module ready = client {op} {{ module child = {{ n = 1 }} }},
                 main = ready::answer }}"
-        ));
-        let mut report = Report::new();
-        let typed = type_check(&program, &mut names, &lexicon, &mut report);
-        assert!(report.is_empty(), "{op}: {report:?}");
+        ))
+        .expect("fixture type-checks");
+        let program = &checked.linked;
+        let typed = &checked.typed;
+        let names = &context.names;
         for name in ["client", "ready"] {
-            let receiver = named_receiver(&program, &names, name);
+            let receiver = named_receiver(program, names, name);
             let key = ValueName::new(names.lookup("answer").unwrap()).into();
             let definition = program.winner(receiver, key).unwrap();
             assert_eq!(
@@ -382,13 +354,12 @@ fn nested_value_assumptions_survive_deep_linking() {
 /// provision is unused by every other definition.
 #[test]
 fn unused_deep_provision_must_meet_its_contract() {
-    let (program, mut names, lexicon) = link(
+    let run = check(
         r#"{ module client = { module child = { n : Num } },
              module ready = client using { module child = { n = "wrong" } },
              main = 0 }"#,
     );
-    let mut report = Report::new();
-    type_check(&program, &mut names, &lexicon, &mut report);
+    let report = run.context.report(Pass::TypeCheck).expect("typing ran");
     assert!(
         !report.is_empty(),
         "expected the generated child's contract to be checked"
@@ -398,21 +369,16 @@ fn unused_deep_provision_must_meet_its_contract() {
 /// Reopening a contract in a generated child preserves its original lexical parent.
 #[test]
 fn generated_children_preserve_lexical_super_in_contracts() {
-    let (program, mut names, lexicon) = link(
+    check(
         "{ module base = { type T = Num, module child = { n : super::T } },
            module ready = ({ type T = Str } over base) with { module child = { n = 1 } },
            main = ready::child::n }",
-    );
-    let mut report = Report::new();
-    type_check(&program, &mut names, &lexicon, &mut report);
-    assert!(report.is_empty(), "{report:?}");
+    )
+    .expect("fixture type-checks");
 }
 
 /// The comparison prelude supplies a nested value contract through deep using.
 #[test]
 fn comparison_prelude_uses_nested_value_requirements() {
-    let (program, mut names, lexicon) = link(include_str!("../../../prelude/prelude/cmp.kl"));
-    let mut report = Report::new();
-    type_check(&program, &mut names, &lexicon, &mut report);
-    assert!(report.is_empty(), "{report:?}");
+    check(include_str!("../../../prelude/prelude/cmp.kl")).expect("prelude type-checks");
 }

@@ -1,57 +1,22 @@
 //! Exercise the public binder interface using source programs accepted by the parser.
 
-use camino::Utf8PathBuf;
+use kola_binder::fixture::{Outcome, Pass, Project, ProjectRun, bind_project};
 use kola_binder::*;
-use kola_interner::StrInterner;
-use kola_span::{Report, SourceId, SourceManager, io::MockFileSystem};
-use kola_syntax::{
-    lexer::try_tokenize,
-    parser::{ParseInput, parse},
-};
+use kola_syntax::fixture::parse_project;
 use kola_tree::{node::*, prelude::*};
-use std::sync::Arc;
 
-/// Owns the parser outputs and their shared name interner for one in-memory file.
-struct Fixture {
-    file: SourceId,
-    names: StrInterner,
-    trees: TreeMap,
-}
-
-impl Fixture {
-    /// Parse a fixture and fail immediately if it contains syntax errors.
-    fn parse(source: &str) -> Self {
-        let path = Utf8PathBuf::from("test.kl");
-        let mut fs = MockFileSystem::new();
-        fs.add_file(path.clone(), source.to_owned());
-        let mut sources = SourceManager::new(Arc::new(fs));
-        let mut names = StrInterner::default();
-        let lexer = try_tokenize(&mut sources, &path).unwrap();
-        let file = lexer.root_id;
-        let mut report = Report::new();
-        let parsed = parse(
-            ParseInput::new(file, lexer.token_map[&file].clone(), &mut names),
-            &mut report,
-        );
-        assert!(report.is_empty(), "{report:?}");
-        let mut trees = TreeMap::new();
-        trees.insert(file, parsed.tree.unwrap());
-        Self { file, names, trees }
-    }
-
-    /// Bind with the same interner that assigned the tree's name keys.
-    fn bind(self) -> Result<BoundProgram, Report> {
-        Binder::new(self.trees, &self.names).bind()
-    }
+/// Bind a single-file fixture through the public binder entry point.
+fn bind(source: &str) -> ProjectRun<BoundProgram> {
+    bind_project(&Project::new("test.kl", source))
 }
 
 /// Check each read against the binder in scope at its source occurrence.
 #[test]
 fn public_private_and_local_shadowing_are_distinct() {
-    let fixture =
-        Fixture::parse("{ run = helper, private helper = x, f = fn x => let x = x in x, x = 1 }");
-    let file = fixture.file;
-    let program = fixture.bind().unwrap();
+    let (program, context) =
+        bind("{ run = helper, private helper = x, f = fn x => let x = x in x, x = 1 }")
+            .expect("fixture binds");
+    let file = context.entry.unwrap();
     let source = &program.trees()[&file];
     let tree = source.root_tree();
     let module = program.module(TreeId::new(file, source.root)).unwrap();
@@ -77,16 +42,16 @@ fn public_private_and_local_shadowing_are_distinct() {
 /// An alias and a body may use the same path spelling with different anchors.
 #[test]
 fn path_heads_depend_on_source_scope_and_operand_position() {
-    let fixture = Fixture::parse(
+    let (program, context) = bind(
         "{
         module child = { a = backend::n, b = super::n },
         module alias = backend,
         module backend = { n = 1 },
         n = backend::n,
     }",
-    );
-    let file = fixture.file;
-    let program = fixture.bind().unwrap();
+    )
+    .expect("fixture binds");
+    let file = context.entry.unwrap();
     let source = &program.trees()[&file];
     let root = program.module(TreeId::new(file, source.root)).unwrap();
     let paths = |tree: &Tree, module: &ModuleBindings| {
@@ -115,13 +80,13 @@ fn path_heads_depend_on_source_scope_and_operand_position() {
 /// A quantified variable stays in scope through the annotated function body.
 #[test]
 fn schemes_bind_types_in_the_body() {
-    let fixture = Fixture::parse(
+    let (program, context) = bind(
         "{
         f : forall a . a -> a = fn x : a => x,
     }",
-    );
-    let file = fixture.file;
-    let program = fixture.bind().unwrap();
+    )
+    .expect("fixture binds");
+    let file = context.entry.unwrap();
     let source = &program.trees()[&file];
     let module = program.module(TreeId::new(file, source.root)).unwrap();
     let tree = source.root_tree();
@@ -143,9 +108,9 @@ fn schemes_bind_types_in_the_body() {
 /// Independent binding failures are reported together.
 #[test]
 fn binding_errors_preserve_scope_and_source_locations() {
-    let report = Fixture::parse("{ private x = 1, x = 2, f = fn y => y, g = y, n = super::x }")
-        .bind()
-        .unwrap_err();
+    let run = bind("{ private x = 1, x = 2, f = fn y => y, g = y, n = super::x }");
+    assert!(matches!(run.outcome, Outcome::Stopped { partial: None }));
+    let report = run.context.report(Pass::Bind).expect("binding ran");
     assert_eq!(report.diagnostics.len(), 3);
     let messages: Vec<_> = report.diagnostics.iter().map(ToString::to_string).collect();
     for expected in [
@@ -163,15 +128,15 @@ fn binding_errors_preserve_scope_and_source_locations() {
 /// Pattern and handler binders with the same spelling retain distinct sites.
 #[test]
 fn patterns_and_handler_parameters_end_at_their_branch() {
-    let fixture = Fixture::parse(
+    let (program, context) = bind(
         "{
         x = 1,
         f = fn xs => case xs | [a, ...tail] => tail | { x } => x | _ => x,
         g = handle do op x | op x => x,
     }",
-    );
-    let file = fixture.file;
-    let program = fixture.bind().unwrap();
+    )
+    .expect("fixture binds");
+    let file = context.entry.unwrap();
     let source = &program.trees()[&file];
     let module = program.module(TreeId::new(file, source.root)).unwrap();
     let tree = source.root_tree();
@@ -196,9 +161,8 @@ fn patterns_and_handler_parameters_end_at_their_branch() {
 /// An abstract declaration also ends the scope of its quantifiers.
 #[test]
 fn forall_does_not_leak_into_the_next_declaration() {
-    let report = Fixture::parse("{ id : forall a . a -> a, bad : a }")
-        .bind()
-        .unwrap_err();
+    let run = bind("{ id : forall a . a -> a, bad : a }");
+    let report = run.context.report(Pass::Bind).expect("binding ran");
     assert_eq!(report.diagnostics.len(), 1);
     assert!(
         report.diagnostics[0]
@@ -210,16 +174,16 @@ fn forall_does_not_leak_into_the_next_declaration() {
 /// A module and a value may share a name.
 #[test]
 fn provider_fields_are_deferred_and_namespaces_stay_separate() {
-    let fixture = Fixture::parse(
+    let (program, context) = bind(
         "{
         module api = { read : Num },
         api = 1,
         run = api::read,
         another = api,
     }",
-    );
-    let file = fixture.file;
-    let program = fixture.bind().unwrap();
+    )
+    .expect("fixture binds");
+    let file = context.entry.unwrap();
     let source = &program.trees()[&file];
     let tree = source.root_tree();
     let module = program.module(TreeId::new(file, source.root)).unwrap();
@@ -238,11 +202,10 @@ fn provider_fields_are_deferred_and_namespaces_stay_separate() {
 /// A resolver can enumerate bound reads and recover the declaration and path suffix from syntax.
 #[test]
 fn downstream_can_follow_a_private_module_head() {
-    let fixture = Fixture::parse(
-        "{ private module backend = { module io = { n = 1 } }, run = backend::io::n }",
-    );
-    let file = fixture.file;
-    let program = fixture.bind().unwrap();
+    let (program, context) =
+        bind("{ private module backend = { module io = { n = 1 } }, run = backend::io::n }")
+            .expect("fixture binds");
+    let file = context.entry.unwrap();
     let source = &program.trees()[&file];
     let bindings = program.module(TreeId::new(file, source.root)).unwrap();
 
@@ -282,18 +245,18 @@ fn downstream_can_follow_a_private_module_head() {
 /// terminal owns its path, while a standalone operand appears as its own entry.
 #[test]
 fn reference_lists_follow_declaration_and_annotation_boundaries() {
-    let mut fixture = Fixture::parse(
+    let (program, context) = bind(
         "{
         type T = Num, f : T = fn x => let y = x in api::n,
         module alias = api,
         module api = { n = 1 },
     }",
-    );
-    let file = fixture.file;
-    let f = ValueName::new(fixture.names.intern("f"));
-    let alias = ModuleName::new(fixture.names.intern("alias"));
-    let api = ModuleName::new(fixture.names.intern("api"));
-    let program = fixture.bind().unwrap();
+    )
+    .expect("fixture binds");
+    let file = context.entry.unwrap();
+    let f = ValueName::new(context.names.lookup("f").unwrap());
+    let alias = ModuleName::new(context.names.lookup("alias").unwrap());
+    let api = ModuleName::new(context.names.lookup("api").unwrap());
     let module = program
         .module(TreeId::new(file, program.trees()[&file].root))
         .unwrap();
@@ -333,12 +296,14 @@ fn reference_lists_follow_declaration_and_annotation_boundaries() {
 /// Binding a concrete declaration ID preserves the annotation's lexical scope in its body.
 #[test]
 fn binds_value_declaration_directly() {
-    let fixture = Fixture::parse("{ f : forall a . a -> a = fn x : a => x }");
-    let source = &fixture.trees[&fixture.file];
+    let project = Project::new("test.kl", "{ f : forall a . a -> a = fn x : a => x }");
+    let (trees, context) = parse_project(&project).expect("fixture parses");
+    let file = context.entry.unwrap();
+    let source = &trees[&file];
     let tree = source.root_tree();
-    let tree_id = TreeId::new(fixture.file, source.root);
+    let tree_id = TreeId::new(file, source.root);
     let value = RelationIds::<ValueBind>::ids(tree).next().unwrap();
-    let bindings = Binder::bind_node(tree, value, tree_id, &fixture.names).unwrap();
+    let bindings = Binder::bind_node(tree, value, tree_id, &context.names).unwrap();
     let var = RelationIds::<TypeVarBind>::ids(tree).next().unwrap();
     for ty in RelationIds::<QualifiedType>::ids(tree) {
         assert_eq!(
@@ -360,17 +325,17 @@ fn renders_bound_names() {
     use kola_print::prelude::*;
     use kola_tree::print::{Decorators, TreePrinter};
 
-    let fixture = Fixture::parse(
+    let (program, context) = bind(
         "{ module api = { n = 1 }, private x = 1, fn_value : Num -> Num = fn arg => arg,
            answer = x, from_api = api::n }",
-    );
-    let program = Binder::new(fixture.trees, &fixture.names).bind().unwrap();
-    let root = program.root(fixture.file).unwrap();
+    )
+    .expect("fixture binds");
+    let root = program.root(context.entry.unwrap()).unwrap();
     let tree = program.tree(root);
     let binding = BindingDecorator(program.module(root).unwrap());
     let printer = TreePrinter::new(
         tree,
-        &fixture.names,
+        &context.names,
         Decorators::new().with(&binding),
         false,
     );

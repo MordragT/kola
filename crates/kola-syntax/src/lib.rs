@@ -4,6 +4,8 @@
 #![feature(derive_const)]
 #![feature(impl_trait_in_assoc_type)]
 
+#[cfg(feature = "fixture")]
+pub mod fixture;
 pub mod lexer;
 pub mod parser;
 pub mod token;

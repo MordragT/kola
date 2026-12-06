@@ -2,8 +2,9 @@
 
 mod common;
 
-use common::{bind, fixture, sibling};
+use common::{bind, build_linker, module_expr_site};
 use kola_binder::ReferenceId;
+use kola_linker::fixture::{Project, link_project};
 use kola_linker::*;
 use kola_tree::node::{Bind, ModuleName, ValueName};
 
@@ -12,17 +13,17 @@ use kola_tree::node::{Bind, ModuleName, ValueName};
 fn selects_closed_members_of_open_modules() {
     let source = "{ module api = { required : Num, constant = 1, answer = required },
         module ready = api with { required = 2 }, a = api::constant, b = ready::answer }";
-    let (bound, entry, _) = bind(source, &[]);
-    Linker::new(bound).unwrap().resolve(entry.file).unwrap();
+    link_project(&Project::new("test.kl", source)).expect("fixture links");
 }
 
 /// The witness starts at the selected winner and ends at the helper's exact symbolic read.
 #[test]
 fn selected_winner_reports_chain_to_assumption() {
-    let (linker, api, mut names) = fixture(
+    let (linker, entry, mut names) = build_linker(
         "{ module api = { required : Num, private helper = required, answer = helper },
            module caller = { main = api::answer } }",
     );
+    let api = module_expr_site(linker.bound(), entry, ModuleName::new(names.intern("api")));
     let receiver = linker.receiver_of(api).unwrap();
     let Receiver::Literal(tree) = receiver else {
         panic!("expected literal api")
@@ -33,7 +34,11 @@ fn selected_winner_reports_chain_to_assumption() {
     };
     let [answer, helper, required, main] =
         ["answer", "helper", "required", "main"].map(|s| ValueName::new(names.intern(s)));
-    let caller = sibling(&linker, api, ModuleName::new(names.intern("caller")));
+    let caller = module_expr_site(
+        linker.bound(),
+        entry,
+        ModuleName::new(names.intern("caller")),
+    );
     let Receiver::Literal(caller) = linker.receiver_of(caller).unwrap() else {
         panic!("expected literal caller");
     };
@@ -69,7 +74,7 @@ fn selected_winner_reports_chain_to_assumption() {
         selected,
         cause,
         ..
-    })) = linker.resolve(api.tree.file)
+    })) = linker.resolve(entry.file)
     else {
         panic!("expected an open selection");
     };
@@ -87,14 +92,13 @@ fn selected_winner_reports_chain_to_assumption() {
 /// Checking the generated forwarder demands the provider's member in its own receiver.
 #[test]
 fn forwarder_demands_its_anchored_provider() {
-    let (linker, scope, mut names) = fixture(
+    let (linker, entry, mut names) = build_linker(
         "{ module provider = { required : Num, x = required },
            module consumer = { x : Num, required = 1 } using provider }",
     );
     let [provider, consumer] = ["provider", "consumer"].map(|name| {
-        linker
-            .receiver_of(sibling(&linker, scope, ModuleName::new(names.intern(name))))
-            .unwrap()
+        let expr = module_expr_site(linker.bound(), entry, ModuleName::new(names.intern(name)));
+        linker.receiver_of(expr).unwrap()
     });
     let key = ValueName::new(names.intern("x")).into();
     let Err(LinkError::Source(SourceLinkError::SelectsOpenMember {
@@ -102,7 +106,7 @@ fn forwarder_demands_its_anchored_provider() {
         selected,
         cause,
         ..
-    })) = linker.resolve(scope.tree.file)
+    })) = linker.resolve(entry.file)
     else {
         panic!("expected provider selection to fail")
     };
@@ -126,13 +130,10 @@ fn forwarder_demands_its_anchored_provider() {
 /// Naming a nested module as an operand does not demand closure of all its exports.
 #[test]
 fn operand_can_select_an_open_child() {
-    let (bound, entry, _) = bind(
-        "{ module api = { module child = { n : Num } } with
+    let source = "{ module api = { module child = { n : Num } } with
                         { module child = { ready = 1 } },
-           module alias = api::child, main = alias::ready }",
-        &[],
-    );
-    Linker::new(bound).unwrap().resolve(entry.file).unwrap();
+           module alias = api::child, main = alias::ready }";
+    link_project(&Project::new("test.kl", source)).expect("fixture links");
 }
 
 /// The entry point cannot use an open value through a receiver-relative child path.

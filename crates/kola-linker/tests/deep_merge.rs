@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{bind, fixture, sibling};
+use common::{bind, build_linker, module_expr_site};
 use kola_linker::{
     At, LinkError, Linker, ModuleMember, Origin, Part, Receiver, SourceLinkError, Target,
 };
@@ -12,7 +12,7 @@ use kola_tree::node::{ModuleName, ValueName};
 /// instance reads the fulfilled member in the grandchild constructed by the merge.
 #[test]
 fn with_reopens_inherited_code_in_the_merged_children() {
-    let (linker, scope, mut names) = fixture(
+    let (linker, entry, mut names) = build_linker(
         "{ module client = {
                module store = { module io = { n : Num, read = helper, private helper = n } },
                run = store::io::read
@@ -22,7 +22,7 @@ fn with_reopens_inherited_code_in_the_merged_children() {
            main = app::run + io::extra }",
     );
     let [client, app, io] = ["client", "app", "io"].map(|name| {
-        let expr = sibling(&linker, scope, ModuleName::new(names.intern(name)));
+        let expr = module_expr_site(linker.bound(), entry, ModuleName::new(names.intern(name)));
         linker.receiver_of(expr).unwrap()
     });
     let store = ModuleName::new(names.intern("store"));
@@ -40,11 +40,11 @@ fn with_reopens_inherited_code_in_the_merged_children() {
         Ok(ModuleMember::Contained(io))
     );
     assert_eq!(
-        linker.module_member(Receiver::Literal(scope.tree), io_name),
+        linker.module_member(Receiver::Literal(entry), io_name),
         Ok(ModuleMember::Anchored(io)),
     );
 
-    let program = linker.resolve(scope.tree.file).unwrap();
+    let program = linker.resolve(entry.file).unwrap();
     let original = program.winner(client, run).unwrap();
     let inherited = program.winner(app, run).unwrap();
     assert_eq!(original.origin, inherited.origin);
@@ -78,7 +78,7 @@ fn with_reopens_inherited_code_in_the_merged_children() {
 /// Each recursive level forwards only matched requirements, retaining the consumer's provisions.
 #[test]
 fn using_fills_deep_slots_without_importing_extra_names() {
-    let (linker, scope, mut names) = fixture(
+    let (linker, entry, mut names) = build_linker(
         "{ module client = {
                module store = { module io = { n : Num, keep = 0 } },
                run = store::io::n
@@ -93,7 +93,7 @@ fn using_fills_deep_slots_without_importing_extra_names() {
            main = app::run }",
     );
     let [app, store, io, offered] = ["app", "store", "io", "offered"].map(|name| {
-        let expr = sibling(&linker, scope, ModuleName::new(names.intern(name)));
+        let expr = module_expr_site(linker.bound(), entry, ModuleName::new(names.intern(name)));
         linker.receiver_of(expr).unwrap()
     });
     let extra = names.intern("extra");
@@ -112,7 +112,7 @@ fn using_fills_deep_slots_without_importing_extra_names() {
             .is_none()
     );
 
-    let program = linker.resolve(scope.tree.file).unwrap();
+    let program = linker.resolve(entry.file).unwrap();
     let key = ValueName::new(names.intern("n")).into();
     assert_eq!(
         program.winner(io, key).unwrap().origin,
@@ -136,13 +136,13 @@ fn using_fills_deep_slots_without_importing_extra_names() {
 /// `over` chooses the whole left child. The right child's provisions cannot fill it.
 #[test]
 fn over_remains_shallow() {
-    let (linker, scope, _) = fixture(
+    let (linker, entry, _) = build_linker(
         "{ module app = { module store = { n : Num }, run = store::n }
                    over { module store = { n = 1 } },
            main = app::run }",
     );
     assert!(matches!(
-        linker.resolve(scope.tree.file),
+        linker.resolve(entry.file),
         Err(LinkError::Source(SourceLinkError::SelectsOpenMember {
             at: At::Entry,
             ..
@@ -189,26 +189,26 @@ fn deep_recursion_reports_active_pairs_and_child_path() {
 /// One written merge shares a child across sibling slots with the same operand pair.
 #[test]
 fn repeats_of_an_operand_pair_share_one_child() {
-    let (linker, scope, mut names) = fixture(
+    let (linker, entry, mut names) = build_linker(
         "{ module a = { x = 1 }, module b = { y = 2 },
            module m = { module p = a, module q = a }
                  with { module p = b, module q = b },
            module first = m::p, module again = m::p, module second = m::q }",
     );
     let [first, again, second] = ["first", "again", "second"].map(|name| {
-        let expr = sibling(&linker, scope, ModuleName::new(names.intern(name)));
+        let expr = module_expr_site(linker.bound(), entry, ModuleName::new(names.intern(name)));
         linker.receiver_of(expr).unwrap()
     });
     assert!(matches!(first, Receiver::Nested { .. }));
     assert_eq!(first, again);
     assert_eq!(first, second);
-    linker.resolve(scope.tree.file).unwrap();
+    linker.resolve(entry.file).unwrap();
 }
 
 /// Separate written merges each keep their own generated child.
 #[test]
 fn separate_using_sites_keep_distinct_children() {
-    let (linker, scope, mut names) = fixture(
+    let (linker, entry, mut names) = build_linker(
         "{ module client = { module child = { n : Num } },
            module provider = { module child = { n = 1 } },
            module a = client using provider,
@@ -216,14 +216,14 @@ fn separate_using_sites_keep_distinct_children() {
            module first = a::child, module second = b::child }",
     );
     let [first, second] = ["first", "second"].map(|name| {
-        let expr = sibling(&linker, scope, ModuleName::new(names.intern(name)));
+        let expr = module_expr_site(linker.bound(), entry, ModuleName::new(names.intern(name)));
         linker.receiver_of(expr).unwrap()
     });
     assert!(matches!(first, Receiver::Nested { .. }));
     assert!(matches!(second, Receiver::Nested { .. }));
     assert_ne!(first, second);
     assert_eq!(linker.surface(first), linker.surface(second));
-    linker.resolve(scope.tree.file).unwrap();
+    linker.resolve(entry.file).unwrap();
 }
 
 /// Incompatible provisions and attempts to take the parent of a generated child
@@ -264,7 +264,7 @@ fn diagnoses_conflicts_and_parent_steps_in_generated_children() {
 /// opens that child, regardless of union order.
 #[test]
 fn shared_target_preserves_relative_reads_in_either_union_order() {
-    let (linker, scope, mut names) = fixture(
+    let (linker, entry, mut names) = build_linker(
         "{ module a = { module child = { n : Num }, run = child::n },
            module b = { module child = a::child },
            module ab = a with b, module ba = b with a,
@@ -272,7 +272,7 @@ fn shared_target_preserves_relative_reads_in_either_union_order() {
            main = 0 }",
     );
     let [a, b, ab, ba, consumer] = ["a", "b", "ab", "ba", "consumer"].map(|name| {
-        let expr = sibling(&linker, scope, ModuleName::new(names.intern(name)));
+        let expr = module_expr_site(linker.bound(), entry, ModuleName::new(names.intern(name)));
         linker.receiver_of(expr).unwrap()
     });
     let child = ModuleName::new(names.intern("child"));
@@ -283,18 +283,18 @@ fn shared_target_preserves_relative_reads_in_either_union_order() {
     assert_eq!(linker.module_member(ab, child), Ok(contained));
     assert_eq!(linker.module_member(ba, child), Ok(contained));
     assert_eq!(linker.module_member(consumer, child), Ok(anchored));
-    linker.resolve(scope.tree.file).unwrap();
+    linker.resolve(entry.file).unwrap();
 }
 
 /// An anchored alias in the entry point reports the written selection first.
 #[test]
 fn alias_selections_still_demand_closure() {
-    let (linker, scope, _) = fixture(
+    let (linker, entry, _) = build_linker(
         "{ module client = { module child = { n : Num }, run = child::n },
            module alias = client, main = alias::run }",
     );
     assert!(matches!(
-        linker.resolve(scope.tree.file),
+        linker.resolve(entry.file),
         Err(LinkError::Source(SourceLinkError::SelectsOpenMember {
             at: At::Terminal(_),
             ..

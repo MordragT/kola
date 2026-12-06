@@ -5,5 +5,7 @@ pub mod builtins;
 pub mod config;
 pub mod cont;
 pub mod eval;
+#[cfg(feature = "fixture")]
+pub mod fixture;
 pub mod handler;
 pub mod machine;

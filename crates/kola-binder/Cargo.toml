@@ -4,7 +4,11 @@ version = "0.1.0"
 edition = "2024"
 description = "Source-level name binding for Kola"
 
+[features]
+fixture = ["dep:kola-syntax"]
+
 [dependencies]
+kola-syntax = { workspace = true, features = ["fixture"], optional = true }
 kola-print.workspace = true
 kola-relations.workspace = true
 kola-tree.workspace = true
@@ -15,4 +19,4 @@ kola-collections.workspace = true
 
 [dev-dependencies]
 camino.workspace = true
-kola-syntax.workspace = true
+kola-binder = { path = ".", features = ["fixture"] }

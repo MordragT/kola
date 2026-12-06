@@ -1,0 +1,17 @@
+[package]
+name = "kola-fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+camino.workspace = true
+kola-interner.workspace = true
+kola-span.workspace = true
+
+[dev-dependencies]
+kola-linker = { workspace = true, features = ["fixture"] }
+kola-machine = { workspace = true, features = ["fixture"] }
+kola-runtime.workspace = true
+kola-syntax = { workspace = true, features = ["fixture"] }
+kola-typer = { workspace = true, features = ["fixture"] }

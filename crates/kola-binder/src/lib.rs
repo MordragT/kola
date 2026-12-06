@@ -7,6 +7,8 @@
 //! interner used to render diagnostics.
 
 mod bindings;
+#[cfg(feature = "fixture")]
+pub mod fixture;
 pub mod print;
 mod visitor;
 

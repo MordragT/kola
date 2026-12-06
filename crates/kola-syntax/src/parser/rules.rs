@@ -1167,13 +1167,11 @@ pub const fn type_bind_parser<'t>() -> impl const KolaCombinator<'t, Id<node::Ty
 #[cfg(test)]
 mod tests {
     use std::fmt::Debug;
-    use std::sync::Arc;
 
-    use camino::Utf8PathBuf;
+    use camino::Utf8Path;
 
     use kola_combinators::parser::Parser;
     use kola_interner::StrInterner;
-    use kola_span::io::MockFileSystem;
     use kola_span::{Diagnostic, SourceManager};
     use kola_tree::prelude::*;
 
@@ -1206,15 +1204,11 @@ mod tests {
         T: Debug,
         P: Parser<ParseInput<'t>, T>,
     {
-        let path = Utf8PathBuf::from("test.kola");
-        let mut fs = MockFileSystem::new();
-        fs.add_file(path.clone(), text.to_owned());
-
-        let source_manager = Box::new(SourceManager::new(Arc::new(fs)));
+        let path = Utf8Path::new("test.kola");
+        let source_manager = Box::new(SourceManager::from_memory([(path, text)]));
         let source_manager = Box::leak(source_manager);
 
-        let TokenOutput { root_id, token_map } =
-            try_tokenize(source_manager, path.as_path()).unwrap();
+        let TokenOutput { root_id, token_map } = try_tokenize(source_manager, path).unwrap();
 
         let input = ParseInput::new(root_id, token_map[&root_id].clone(), interner);
 

@@ -488,11 +488,7 @@ fn lex_punct<'t>(
 
 #[cfg(test)]
 mod test {
-
-    use std::sync::Arc;
-
     use camino::Utf8Path;
-    use kola_span::io::MockFileSystem;
     use kola_span::{Report, SourceManager, Span};
 
     use super::lex;
@@ -500,10 +496,7 @@ mod test {
 
     fn tokenize<'t>(text: &'t str) -> (Tokens<'t>, Report) {
         let path = Utf8Path::new("test.kl");
-        let mut fs = MockFileSystem::new();
-        fs.add_file(path.to_owned(), text.to_string());
-
-        let mut source_manager = SourceManager::new(Arc::new(fs));
+        let mut source_manager = SourceManager::from_memory([(path, text)]);
         let (source, text) = source_manager.fetch(path).unwrap();
 
         let mut tokens = Vec::new();

@@ -1,10 +1,10 @@
 use std::{borrow::Cow, collections::HashMap, fmt, io, ops::Index, sync::Arc};
 
 use ariadne::Cache;
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use kola_interner::{PathInterner, PathKey};
 
-use crate::io::{FileSystem, RealFileSystem};
+use crate::io::{FileSystem, MockFileSystem, RealFileSystem};
 
 pub type SourceId = PathKey;
 pub type Source = ariadne::Source<&'static str>;
@@ -47,6 +47,19 @@ impl SourceManager {
             sources: HashMap::new(),
             fs,
         }
+    }
+
+    /// Create a source manager that reads the supplied files from memory.
+    pub fn from_memory<P, S>(files: impl IntoIterator<Item = (P, S)>) -> Self
+    where
+        P: Into<Utf8PathBuf>,
+        S: Into<String>,
+    {
+        let mut fs = MockFileSystem::new();
+        for (path, text) in files {
+            fs.add_file(path.into(), text.into());
+        }
+        Self::new(Arc::new(fs))
     }
 
     pub fn fetch<'p>(

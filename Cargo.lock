@@ -867,6 +867,7 @@ name = "kola-binder"
 version = "0.1.0"
 dependencies = [
  "camino",
+ "kola-binder",
  "kola-builtins",
  "kola-collections",
  "kola-interner",
@@ -928,6 +929,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kola-fixture"
+version = "0.1.0"
+dependencies = [
+ "camino",
+ "kola-interner",
+ "kola-linker",
+ "kola-machine",
+ "kola-runtime",
+ "kola-span",
+ "kola-syntax",
+ "kola-typer",
+]
+
+[[package]]
 name = "kola-interner"
 version = "0.1.0"
 dependencies = [
@@ -959,9 +974,9 @@ dependencies = [
  "kola-binder",
  "kola-collections",
  "kola-interner",
+ "kola-linker",
  "kola-print",
  "kola-span",
- "kola-syntax",
  "kola-tree",
 ]
 
@@ -969,16 +984,11 @@ dependencies = [
 name = "kola-lowerer"
 version = "0.1.0"
 dependencies = [
- "camino",
  "kola-binder",
  "kola-builtins",
- "kola-interner",
  "kola-ir",
  "kola-linker",
- "kola-machine",
- "kola-runtime",
  "kola-span",
- "kola-syntax",
  "kola-tree",
  "kola-typer",
 ]
@@ -1006,7 +1016,9 @@ dependencies = [
  "kola-builtins",
  "kola-interner",
  "kola-ir",
+ "kola-lowerer",
  "kola-runtime",
+ "kola-span",
 ]
 
 [[package]]
@@ -1098,6 +1110,7 @@ dependencies = [
  "derive_more",
  "indexmap",
  "kola-combinators",
+ "kola-fixture",
  "kola-interner",
  "kola-print",
  "kola-span",
@@ -1140,8 +1153,8 @@ dependencies = [
  "kola-relations",
  "kola-span",
  "kola-subst",
- "kola-syntax",
  "kola-tree",
+ "kola-typer",
  "kola-types",
  "kola-utils",
  "log",

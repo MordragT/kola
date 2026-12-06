@@ -3,6 +3,9 @@ name = "kola-typer"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+fixture = ["kola-linker/fixture"]
+
 [dependencies]
 kola-binder.workspace = true
 kola-builtins.workspace = true
@@ -27,4 +30,4 @@ enumset.workspace = true
 stacker = "0.1"
 
 [dev-dependencies]
-kola-syntax.workspace = true
+kola-typer = { path = ".", features = ["fixture"] }

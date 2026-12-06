@@ -1,7 +1,5 @@
-use std::sync::Arc;
-
 use kola_interner::StrInterner;
-use kola_span::{Report, Source};
+use kola_span::{Report, Source, SourceManager};
 use kola_syntax::parser::{ParseInput, parse};
 use tower_lsp_server::ls_types as ls;
 
@@ -26,10 +24,7 @@ async fn on_enter(server: &Server, uri: ls::Uri, version: i32, text: String) {
     let (report, parse_output) = {
         // Tokenizing resolves imports through the filesystem, and the document
         // may not be on disk yet, so serve it from an in-memory filesystem.
-        let mut fs = kola_span::io::MockFileSystem::new();
-        fs.add_file(path.clone(), text.to_owned());
-
-        let mut source_manager = kola_span::SourceManager::new(Arc::new(fs));
+        let mut source_manager = SourceManager::from_memory([(path.as_path(), text)]);
         let mut interner = StrInterner::default();
         let mut report = Report::new();
 

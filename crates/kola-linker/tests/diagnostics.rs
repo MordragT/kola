@@ -1,22 +1,20 @@
-#[path = "common/bind.rs"]
-mod fixture;
-
+use kola_binder::fixture::bind_project;
+use kola_linker::fixture::{Outcome, Pass, Project, link_project};
 use kola_linker::{LinkError, LinkQueryError, Linker, Receiver};
-use kola_span::{Diagnostic, Report};
+use kola_span::Diagnostic;
 use kola_tree::node::ValueName;
 
 /// Produce a linker diagnostic after giving up ownership of the bound trees.
 fn failure(source: &str) -> Diagnostic {
-    let (bound, entry, names) = fixture::bind(source, &[]);
-    let mut report = Report::new();
-    assert!(Linker::link(bound, entry.file, &names, &mut report).is_none());
-    let [diagnostic] = report
-        .diagnostics
-        .try_into()
-        .expect("one linker diagnostic");
+    let run = link_project(&Project::new("test.kl", source));
+    assert!(matches!(run.outcome, Outcome::Stopped { partial: None }));
+    let report = run.context.report(Pass::Link).expect("linking ran");
+    let [diagnostic] = report.diagnostics.as_slice() else {
+        panic!("expected one linker diagnostic: {report:?}");
+    };
     assert!(report.issues.is_empty());
-    assert_eq!(diagnostic.loc.path, entry.file);
-    diagnostic
+    assert_eq!(Some(diagnostic.loc.path), run.context.entry);
+    diagnostic.clone()
 }
 
 #[test]
@@ -64,11 +62,11 @@ fn nested_conflict_points_to_the_merge_and_both_provisions() {
 #[test]
 fn formats_source_error_after_construction_drops_the_bound_trees() {
     let source = "{ module base = {}, module alias = base::missing }";
-    let (bound, _, names) = fixture::bind(source, &[]);
+    let (bound, context) = bind_project(&Project::new("test.kl", source)).expect("fixture binds");
     let Err(LinkError::Source(error)) = Linker::new(bound) else {
         panic!("expected a source error");
     };
-    let diagnostic = error.into_diagnostic(&names);
+    let diagnostic = error.into_diagnostic(&context.names);
     assert_eq!(
         &source[diagnostic.loc.span.start..diagnostic.loc.span.end],
         "missing",
@@ -77,8 +75,10 @@ fn formats_source_error_after_construction_drops_the_bound_trees() {
 
 #[test]
 fn a_standalone_member_lookup_returns_a_query_error() {
-    let (bound, entry, mut names) = fixture::bind("{ main = 1 }", &[]);
-    let key = ValueName::new(names.intern("missing")).into();
+    let project = Project::new("test.kl", "{ main = 1 }");
+    let (bound, mut context) = bind_project(&project).expect("fixture binds");
+    let entry = bound.root(context.entry.unwrap()).unwrap();
+    let key = ValueName::new(context.names.intern("missing")).into();
     let receiver = Receiver::Literal(entry);
     let linker = Linker::new(bound).unwrap();
     assert_eq!(

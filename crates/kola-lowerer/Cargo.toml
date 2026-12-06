@@ -3,18 +3,14 @@ name = "kola-lowerer"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+fixture = ["dep:kola-typer", "dep:kola-builtins", "dep:kola-span"]
+
 [dependencies]
+kola-typer = { workspace = true, features = ["fixture"], optional = true }
+kola-builtins = { workspace = true, optional = true }
+kola-span = { workspace = true, optional = true }
 kola-ir.workspace = true
 kola-tree.workspace = true
 kola-binder.workspace = true
 kola-linker.workspace = true
-
-[dev-dependencies]
-kola-builtins.workspace = true
-kola-runtime.workspace = true
-kola-machine.workspace = true
-kola-interner.workspace = true
-kola-syntax.workspace = true
-kola-span.workspace = true
-kola-typer.workspace = true
-camino.workspace = true

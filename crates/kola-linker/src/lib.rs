@@ -18,6 +18,8 @@
 
 mod checking;
 mod diagnostic;
+#[cfg(feature = "fixture")]
+pub mod fixture;
 mod open;
 pub mod print;
 mod receiver;

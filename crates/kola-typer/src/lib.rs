@@ -22,6 +22,8 @@ pub mod driver;
 pub mod env;
 pub mod error;
 pub mod exhaust;
+#[cfg(feature = "fixture")]
+pub mod fixture;
 pub mod nodes;
 pub mod pattern_typer;
 pub mod print;

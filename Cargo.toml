@@ -12,6 +12,7 @@ kola-binder = { path = "crates/kola-binder" }
 kola-builtins = { path = "crates/kola-builtins" }
 kola-collections = { path = "crates/kola-collections" }
 kola-driver = { path = "crates/kola-driver" }
+kola-fixture = { path = "crates/kola-fixture" }
 kola-ir = { path = "crates/kola-ir" }
 kola-linker = { path = "crates/kola-linker" }
 kola-lowerer = { path = "crates/kola-lowerer" }
