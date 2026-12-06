@@ -3,7 +3,7 @@
 //! Plan composition one level at a time. The receiver builder resolves shared
 //! children and publishes a new surface, preserving the operands' surfaces.
 
-use crate::{LinkError, Receiver};
+use crate::{LinkQueryError, Receiver};
 use kola_binder::{BoundProgram, DeclarationForm, DeclarationSite, Declarations, TreeId};
 use kola_tree::node::{AnyName, ModuleOp, Vis};
 use std::{
@@ -201,13 +201,19 @@ impl Surfaces {
     }
 
     /// The origin currently winning `key` in `receiver`.
-    pub(crate) fn winner(&self, receiver: Receiver, key: AnyName) -> Result<Origin, LinkError> {
+    pub(crate) fn winner(
+        &self,
+        receiver: Receiver,
+        key: AnyName,
+    ) -> Result<Origin, LinkQueryError> {
         let member = self
             .get(receiver)
-            .ok_or(LinkError::UnknownReceiver(receiver))?
+            .ok_or(LinkQueryError::UnknownReceiver(receiver))?
             .member(key)
-            .ok_or(LinkError::MissingMember(receiver, key))?;
-        member.winner.ok_or(LinkError::Outstanding(receiver, key))
+            .ok_or(LinkQueryError::MissingMember(receiver, key))?;
+        member
+            .winner
+            .ok_or(LinkQueryError::Outstanding(receiver, key))
     }
 }
 

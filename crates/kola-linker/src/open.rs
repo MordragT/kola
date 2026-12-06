@@ -7,7 +7,7 @@
 //! verify that the winner and retained contracts reach no outstanding values.
 
 use crate::{
-    LinkError, Linker, ModuleMember, Origin, Receiver,
+    LinkError, LinkQueryError, Linker, ModuleMember, Origin, Receiver, SourceLinkError, diagnostic,
     receiver::{At, Demand, Root},
 };
 use kola_binder::{
@@ -130,17 +130,17 @@ impl Linker {
         part: Part,
     ) -> Result<Opened, LinkError> {
         if self.surface(receiver).is_none() {
-            return Err(LinkError::UnknownReceiver(receiver));
+            return Err(LinkQueryError::UnknownReceiver(receiver).into());
         }
 
         let bindings = self
             .bound
             .module(site.tree)
-            .ok_or(LinkError::UnknownDeclaration(site))?;
+            .ok_or(LinkQueryError::UnknownDeclaration(site))?;
         let lists = self
             .bound
             .declaration_references(site)
-            .ok_or(LinkError::UnknownDeclaration(site))?;
+            .ok_or(LinkQueryError::UnknownDeclaration(site))?;
         let references = match part {
             Part::Implementation => &lists.implementation,
             Part::Annotation => &lists.annotation,
@@ -158,13 +158,13 @@ impl Linker {
     }
 
     /// Look up an internal public read. Outstanding slots supply abstract assumptions.
-    pub fn lookup(&self, receiver: Receiver, key: AnyName) -> Result<Target, LinkError> {
+    pub fn lookup(&self, receiver: Receiver, key: AnyName) -> Result<Target, LinkQueryError> {
         let surface = self
             .surface(receiver)
-            .ok_or(LinkError::UnknownReceiver(receiver))?;
+            .ok_or(LinkQueryError::UnknownReceiver(receiver))?;
         let member = surface
             .member(key)
-            .ok_or(LinkError::MissingMember(receiver, key))?;
+            .ok_or(LinkQueryError::MissingMember(receiver, key))?;
 
         Ok(match member.winner {
             Some(origin) => Target::Definition(Definition { origin, receiver }),
@@ -186,7 +186,9 @@ impl Linker {
         match id {
             ReferenceId::Value(id) => {
                 match *bindings.value_reference(id).expect("recorded value") {
-                    BoundValue::Public(name) => self.lookup(receiver, AnyName::Value(name)),
+                    BoundValue::Public(name) => self
+                        .lookup(receiver, AnyName::Value(name))
+                        .map_err(|error| error.at_selection(&self.bound, At::Terminal(occurrence))),
                     BoundValue::Private(decl) => Ok(Self::private(decl, receiver)),
                     BoundValue::Qualified(s) => self.select(
                         receiver,
@@ -201,7 +203,9 @@ impl Linker {
                 }
             }
             ReferenceId::Type(id) => match *bindings.type_reference(id).expect("recorded type") {
-                BoundType::Public(name) => self.lookup(receiver, AnyName::Type(name)),
+                BoundType::Public(name) => self
+                    .lookup(receiver, AnyName::Type(name))
+                    .map_err(|error| error.at_selection(&self.bound, At::Terminal(occurrence))),
                 BoundType::Private(decl) => Ok(Self::private(decl, receiver)),
                 BoundType::Qualified(s) => self.select(
                     receiver,
@@ -214,7 +218,10 @@ impl Linker {
                     unreachable!("lexical type in module reference list")
                 }
             },
-            ReferenceId::Operand(id) => self.receiver_of(site.tree.site(id)).map(Target::Module),
+            ReferenceId::Operand(id) => self
+                .receiver_of(site.tree.site(id))
+                .map(Target::Module)
+                .map_err(Into::into),
         }
     }
 
@@ -243,7 +250,7 @@ impl Linker {
         let head = match bound.path_head(path) {
             ModuleHead::Public(name) => self
                 .module_member(incoming, name)
-                .map_err(|error| error.at_selection(At::Segment { path, index: 0 }))?,
+                .map_err(|error| error.at_selection(bound, At::Segment { path, index: 0 }))?,
             ModuleHead::Private(decl) => self.receivers.declared_module(bound, decl)?,
             ModuleHead::Lexical(decl) => {
                 let module = self.receivers.declared_module(bound, decl)?;
@@ -258,13 +265,15 @@ impl Linker {
             receiver = match segment {
                 PathSegment::Parent => {
                     access = Access::Anchored;
-                    receiver.parent(bound)?
+                    receiver
+                        .parent(bound)
+                        .map_err(|error| error.at_selection(bound, At::Segment { path, index }))?
                 }
                 PathSegment::Member(name) => {
                     let at = At::Segment { path, index };
                     let module = self
                         .module_member(receiver, name)
-                        .map_err(|error| error.at_selection(at))?;
+                        .map_err(|error| error.at_selection(bound, at))?;
                     selections.record(receiver, name, access, at);
                     access = access.then(module);
                     module.receiver()
@@ -275,11 +284,17 @@ impl Linker {
         let at = At::Terminal(occurrence);
         let target = self
             .lookup(receiver, key)
-            .map_err(|error| error.at_selection(at))?;
+            .map_err(|error| error.at_selection(bound, at))?;
         if let Target::Assumption { receiver, key } = target
             && access == Access::Anchored
         {
-            return Err(LinkError::SelectsOutstanding { at, receiver, key });
+            return Err(SourceLinkError::SelectsOutstanding {
+                loc: diagnostic::occurrence(bound, occurrence),
+                at,
+                receiver,
+                key,
+            }
+            .into());
         }
         selections.record(receiver, key, access, at);
         Ok(target)

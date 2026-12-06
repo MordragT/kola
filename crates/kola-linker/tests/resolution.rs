@@ -231,11 +231,11 @@ fn concrete_reads_select_public_winners_in_open_modules() {
     ));
     assert!(matches!(
         read(ValueName::new(names.intern("b"))),
-        Err(LinkError::SelectsMissing {
+        Err(LinkError::Source(SourceLinkError::SelectsMissing {
             at: At::Terminal(_),
             key: AnyName::Value(_),
             ..
-        })
+        }))
     ));
 }
 
@@ -244,7 +244,9 @@ fn concrete_reads_select_public_winners_in_open_modules() {
 fn unused_named_module_rejects_contextual_cycle() {
     let (linker, scope, _) =
         fixture("{ main = 0, module broken = { private x = y, private y = x } }");
-    let Err(LinkError::DependencyCycle(path)) = linker.resolve(scope.tree.file) else {
+    let Err(LinkError::Source(SourceLinkError::DependencyCycle { path, .. })) =
+        linker.resolve(scope.tree.file)
+    else {
         panic!("expected the cycle in broken");
     };
     assert_eq!(path.len(), 3);
@@ -268,7 +270,7 @@ fn anonymous_intermediate_is_only_checked_at_its_enclosing_boundary() {
     ));
     assert!(matches!(
         linker.resolve(scope.tree.file),
-        Err(LinkError::DependencyCycle(_))
+        Err(LinkError::Source(SourceLinkError::DependencyCycle { .. }))
     ));
 }
 
@@ -278,7 +280,7 @@ fn unused_provider_still_checks_its_winners() {
     let (linker, scope, _) = fixture("{ module app = {} using { unused = unused }, main = 0 }");
     assert!(matches!(
         linker.resolve(scope.tree.file),
-        Err(LinkError::DependencyCycle(_))
+        Err(LinkError::Source(SourceLinkError::DependencyCycle { .. }))
     ));
 }
 
@@ -335,7 +337,8 @@ fn entry_file_checks_its_own_declarations() {
         origin: Origin::Written(entry.site(Bind::Value(main))),
         receiver: Receiver::Literal(entry),
     };
-    let Err(LinkError::DependencyCycle(path)) = Linker::new(bound).unwrap().resolve(entry.file)
+    let Err(LinkError::Source(SourceLinkError::DependencyCycle { path, .. })) =
+        Linker::new(bound).unwrap().resolve(entry.file)
     else {
         panic!("expected entry-file cycle");
     };
@@ -360,7 +363,8 @@ fn imported_file_checks_unused_private_declarations() {
         origin: Origin::Written(tree.site(Bind::Value(hidden))),
         receiver: Receiver::Literal(tree),
     };
-    let Err(LinkError::DependencyCycle(path)) = Linker::new(bound).unwrap().resolve(entry.file)
+    let Err(LinkError::Source(SourceLinkError::DependencyCycle { path, .. })) =
+        Linker::new(bound).unwrap().resolve(entry.file)
     else {
         panic!("expected private cycle in imported file");
     };
@@ -392,14 +396,13 @@ fn qualified_reads_report_failed_segments() {
     let [_, second] = reads.as_slice() else {
         panic!("expected two qualified reads")
     };
-    assert_eq!(
+    assert!(matches!(
         linker.open(direct, Receiver::Literal(caller), Part::Implementation),
-        Err(LinkError::SelectsOutstanding {
-            at: At::Terminal(caller.site(*second)),
-            receiver,
-            key: ValueName::new(names.intern("required")).into(),
-        })
-    );
+        Err(LinkError::Source(SourceLinkError::SelectsOutstanding {
+            at: At::Terminal(site), receiver: actual, key, ..
+        })) if site == caller.site(*second) && actual == receiver
+            && key == ValueName::new(names.intern("required")).into()
+    ));
 
     let via = site_for(ValueName::new(names.intern("via")));
     let reads = &linker
@@ -411,14 +414,13 @@ fn qualified_reads_report_failed_segments() {
         panic!("expected a qualified value");
     };
     let path = caller.site(linker.bound().node(caller.site(*id)).module_path.unwrap());
-    assert_eq!(
+    assert!(matches!(
         linker.open(via, Receiver::Literal(caller), Part::Implementation),
-        Err(LinkError::SelectsMissing {
-            at: At::Segment { path, index: 1 },
-            receiver,
-            key: ModuleName::new(names.intern("child")).into(),
-        })
-    );
+        Err(LinkError::Source(SourceLinkError::SelectsMissing {
+            at: At::Segment { path: actual_path, index: 1 }, receiver: actual, key, ..
+        })) if actual_path == path && actual == receiver
+            && key == ModuleName::new(names.intern("child")).into()
+    ));
 }
 
 /// Open library reads retain symbolic annotations, and lexical aliases print their receiver.

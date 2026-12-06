@@ -101,7 +101,7 @@ fn construction_reports_conflicts() {
     let (bound, _, _) = bind("{ module bad = { x = 1 } with { x = 1 } }", &[]);
     assert!(matches!(
         Linker::new(bound),
-        Err(LinkError::Conflict(_, _, _))
+        Err(LinkError::Source(SourceLinkError::Conflict { .. }))
     ));
 }
 
@@ -187,7 +187,8 @@ fn alias_cycles_report_the_closed_path() {
             [&ModuleName::new(names.intern(name))];
         bound.module_value(entry.site(header.declaration))
     });
-    let Err(LinkError::ModuleCycle(path)) = Linker::new(bound) else {
+    let Err(LinkError::Source(SourceLinkError::ModuleCycle { path, .. })) = Linker::new(bound)
+    else {
         panic!("expected alias cycle during construction");
     };
     assert!(path == [a, b, a] || path == [b, a, b], "{path:?}");
@@ -233,8 +234,10 @@ fn operand_error_locates_the_absent_member() {
         panic!("expected a path operand");
     };
     let at = At::Segment { path, index: 1 };
-    assert_eq!(
+    assert!(matches!(
         Linker::new(bound).err(),
-        Some(LinkError::SelectsMissing { at, receiver, key })
-    );
+        Some(LinkError::Source(SourceLinkError::SelectsMissing {
+            at: actual_at, receiver: actual_receiver, key: actual_key, ..
+        })) if (actual_at, actual_receiver, actual_key) == (at, receiver, key)
+    ));
 }

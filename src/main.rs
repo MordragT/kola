@@ -13,13 +13,31 @@ pub struct Cli {
 
 #[derive(clap::Subcommand, Debug)]
 pub enum Cmd {
-    Parse { path: Utf8PathBuf },
-    Resolve { path: Utf8PathBuf },
-    TypeCheck { path: Utf8PathBuf },
-    Compile { path: Utf8PathBuf },
-    Run { path: Utf8PathBuf },
-    Test { path: Utf8PathBuf },
-    Doc { path: Utf8PathBuf },
+    Parse {
+        path: Utf8PathBuf,
+    },
+    Bind {
+        path: Utf8PathBuf,
+    },
+    #[command(alias = "resolve")]
+    Link {
+        path: Utf8PathBuf,
+    },
+    TypeCheck {
+        path: Utf8PathBuf,
+    },
+    Compile {
+        path: Utf8PathBuf,
+    },
+    Run {
+        path: Utf8PathBuf,
+    },
+    Test {
+        path: Utf8PathBuf,
+    },
+    Doc {
+        path: Utf8PathBuf,
+    },
 }
 
 fn main() -> io::Result<()> {
@@ -38,8 +56,11 @@ fn main() -> io::Result<()> {
         Cmd::Parse { path } => {
             driver.parse(path)?;
         }
-        Cmd::Resolve { path } => {
-            driver.resolve(path)?;
+        Cmd::Bind { path } => {
+            driver.bind(path)?;
+        }
+        Cmd::Link { path } => {
+            driver.link(path)?;
         }
         Cmd::TypeCheck { path } => {
             driver.type_check(path)?;

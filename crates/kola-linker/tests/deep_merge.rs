@@ -3,7 +3,9 @@
 mod common;
 
 use common::{bind, fixture, sibling};
-use kola_linker::{At, LinkError, Linker, ModuleMember, Origin, Part, Receiver, Target};
+use kola_linker::{
+    At, LinkError, Linker, ModuleMember, Origin, Part, Receiver, SourceLinkError, Target,
+};
 use kola_tree::node::{ModuleName, ValueName};
 
 /// The body can read an open grandchild in its source receiver. Its inherited
@@ -141,7 +143,10 @@ fn over_remains_shallow() {
     );
     assert!(matches!(
         linker.resolve(scope.tree.file),
-        Err(LinkError::SelectsOpenMember { at: At::Entry, .. })
+        Err(LinkError::Source(SourceLinkError::SelectsOpenMember {
+            at: At::Entry,
+            ..
+        }))
     ));
 }
 
@@ -163,7 +168,9 @@ fn deep_recursion_reports_active_pairs_and_child_path() {
             ),
             &[],
         );
-        let Err(LinkError::DeepMergeCycle { path, pairs, .. }) = Linker::new(bound) else {
+        let Err(LinkError::Source(SourceLinkError::DeepMergeCycle { path, pairs, .. })) =
+            Linker::new(bound)
+        else {
             panic!("expected a recursive merge cycle");
         };
         let expected: Vec<_> = steps
@@ -228,14 +235,16 @@ fn diagnoses_conflicts_and_parent_steps_in_generated_children() {
                  with { module a = { module b = { n = 2 } } } }",
         &[],
     );
-    let Err(LinkError::NestedConflict { path, conflict, .. }) = Linker::new(bound) else {
+    let Err(LinkError::Source(SourceLinkError::NestedConflict { path, conflict, .. })) =
+        Linker::new(bound)
+    else {
         panic!("expected a nested conflict");
     };
     assert_eq!(
         path,
         ["a", "b"].map(|name| ModuleName::new(names.intern(name)))
     );
-    assert!(matches!(*conflict, LinkError::Conflict(..)));
+    assert!(matches!(*conflict, SourceLinkError::Conflict { .. }));
 
     let (bound, _, _) = bind(
         "{ module m = { module a = {} } with { module a = {} },
@@ -244,7 +253,10 @@ fn diagnoses_conflicts_and_parent_steps_in_generated_children() {
     );
     assert!(matches!(
         Linker::new(bound),
-        Err(LinkError::NoLexicalParent(Receiver::Nested { .. }))
+        Err(LinkError::Source(SourceLinkError::SelectsNoLexicalParent {
+            receiver: Receiver::Nested { .. },
+            ..
+        }))
     ));
 }
 
@@ -283,9 +295,9 @@ fn alias_selections_still_demand_closure() {
     );
     assert!(matches!(
         linker.resolve(scope.tree.file),
-        Err(LinkError::SelectsOpenMember {
+        Err(LinkError::Source(SourceLinkError::SelectsOpenMember {
             at: At::Terminal(_),
             ..
-        })
+        }))
     ));
 }

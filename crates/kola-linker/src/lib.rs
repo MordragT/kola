@@ -17,12 +17,14 @@
 //! and the entry file's public `main`, when present, reach no outstanding values.
 
 mod checking;
+mod diagnostic;
 mod open;
 pub mod print;
 mod receiver;
 mod surface;
 
 pub use checking::OpenDependency;
+pub use diagnostic::{LinkError, LinkQueryError, SourceLinkError};
 pub use open::{Definition, Part, Target};
 pub use receiver::{At, ExprSite, ModuleMember, Receiver, Root};
 pub use surface::{Member, Origin, Surface};
@@ -30,93 +32,11 @@ pub use surface::{Member, Origin, Surface};
 use std::collections::BTreeSet;
 
 use checking::{Checked, Checking};
-use kola_binder::{BoundProgram, DeclarationSite, ReferenceId, SourceSite};
-use kola_span::SourceId;
-use kola_tree::node::{AnyName, ModuleMergeExpr, ModuleName};
+use kola_binder::{BoundProgram, DeclarationSite, ReferenceId};
+use kola_interner::StrInterner;
+use kola_span::{Report, SourceId};
+use kola_tree::node::{AnyName, ModuleName};
 use receiver::Receivers;
-
-/// Structural failures found while building receivers or opening declarations.
-#[derive(Debug, PartialEq, Eq)]
-pub enum LinkError {
-    // Construction.
-    MissingFile(SourceId),
-    Conflict(AnyName, Origin, Origin),
-    MissingMember(Receiver, AnyName),
-    /// A module path requires a winner for an existing public slot.
-    Outstanding(Receiver, AnyName),
-    InvalidModuleExpression,
-    ModuleCycle(Vec<ExprSite>),
-    /// Recursive composition revisited an active pair of operand receivers.
-    DeepMergeCycle {
-        merge: SourceSite<ModuleMergeExpr>,
-        path: Vec<ModuleName>,
-        /// Ordered operand pairs on the cycle, with the first repeated at the end.
-        pairs: Vec<(Receiver, Receiver)>,
-    },
-    /// A shared child contained incompatible provisions.
-    NestedConflict {
-        merge: SourceSite<ModuleMergeExpr>,
-        path: Vec<ModuleName>,
-        conflict: Box<LinkError>,
-    },
-    NoLexicalParent(Receiver),
-
-    // Opening and checking.
-    UnknownDeclaration(DeclarationSite),
-    UnknownReceiver(Receiver),
-    ReceiverNotPrepared(ExprSite),
-    /// A selection named a key absent from the public surface.
-    SelectsMissing {
-        at: At,
-        receiver: Receiver,
-        key: AnyName,
-    },
-    /// A selection named a member that has no winner in its receiver.
-    SelectsOutstanding {
-        at: At,
-        receiver: Receiver,
-        key: AnyName,
-    },
-    /// The selected winner or a retained contract reaches an outstanding slot.
-    SelectsOpenMember {
-        at: At,
-        selected: Root,
-        cause: Box<OpenDependency>,
-    },
-    DependencyCycle(Vec<Definition>),
-
-    /// The program entry still has outstanding members.
-    Incomplete(Receiver),
-}
-
-impl LinkError {
-    /// Attach the selecting occurrence to an absent or outstanding member lookup.
-    fn at_selection(self, at: At) -> Self {
-        match self {
-            Self::MissingMember(receiver, key) => Self::SelectsMissing { at, receiver, key },
-            Self::Outstanding(receiver, key) => Self::SelectsOutstanding { at, receiver, key },
-            other => other,
-        }
-    }
-
-    /// Add the child step through which this written merge reached a failure.
-    fn within_merge(mut self, site: SourceSite<ModuleMergeExpr>, name: ModuleName) -> Self {
-        match &mut self {
-            Self::DeepMergeCycle { merge, path, .. } | Self::NestedConflict { merge, path, .. }
-                if *merge == site =>
-            {
-                path.insert(0, name);
-                self
-            }
-            Self::Conflict(..) => Self::NestedConflict {
-                merge: site,
-                path: vec![name],
-                conflict: Box::new(self),
-            },
-            _ => self,
-        }
-    }
-}
 
 /// Owns the bound syntax and the finished receivers.
 pub struct Linker {
@@ -133,10 +53,26 @@ impl Linker {
         Ok(Self { bound, receivers })
     }
 
+    /// Build and check a program, adding source diagnostics to the caller's report.
+    pub fn link(
+        bound: BoundProgram,
+        entry_file: SourceId,
+        names: &StrInterner,
+        report: &mut Report,
+    ) -> Option<ResolvedProgram> {
+        match Self::new(bound).and_then(|linker| linker.resolve(entry_file)) {
+            Ok(program) => Some(program),
+            Err(error) => {
+                diagnostic::report(error, names, report);
+                None
+            }
+        }
+    }
+
     /// Look up the receiver of a module expression prepared by [`Linker::new`].
     /// Use [`Linker::module_member`] when the way a public member reaches that
     /// receiver also matters.
-    pub fn receiver_of(&self, site: ExprSite) -> Result<Receiver, LinkError> {
+    pub fn receiver_of(&self, site: ExprSite) -> Result<Receiver, LinkQueryError> {
         self.receivers
             .prepared_module(site)
             .map(ModuleMember::receiver)
@@ -160,7 +96,7 @@ impl Linker {
         &self,
         receiver: Receiver,
         name: ModuleName,
-    ) -> Result<ModuleMember, LinkError> {
+    ) -> Result<ModuleMember, LinkQueryError> {
         self.receivers.module_member(&self.bound, receiver, name)
     }
 
@@ -188,12 +124,10 @@ impl Linker {
     /// the file has a public `main`, its dependencies must also be closed, including
     /// any dependencies reached through a contained child.
     pub fn resolve(self, entry_file: SourceId) -> Result<ResolvedProgram, LinkError> {
-        let entry = Receiver::of_file(&self.bound, entry_file)?;
+        let entry = Receiver::of_file(&self.bound, entry_file)
+            .ok_or(LinkError::MissingEntryFile(entry_file))?;
         self.require_entry_complete(entry)?;
-
-        let work = Checking::collect(&self, entry)?;
-        let checked = work.finish(&self)?;
-
+        let checked = Checking::collect(&self, entry)?.finish(&self)?;
         Ok(ResolvedProgram {
             entry,
             linker: self,
@@ -207,7 +141,11 @@ impl Linker {
         if surface.is_complete() {
             Ok(())
         } else {
-            Err(LinkError::Incomplete(entry))
+            Err(SourceLinkError::Incomplete {
+                loc: diagnostic::receiver_span(&self.bound, entry),
+                receiver: entry,
+            }
+            .into())
         }
     }
 }

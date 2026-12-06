@@ -55,22 +55,33 @@ fn selected_winner_reports_chain_to_assumption() {
         };
         site.tree.site(*read)
     };
-    let expected = LinkError::SelectsOpenMember {
-        at: At::Terminal(only_read(main)),
-        selected: Root {
+    let at_expected = At::Terminal(only_read(main));
+    let cause_expected = OpenDependency {
+        path: path.into(),
+        read: only_read(helper),
+        outstanding: Root {
             receiver,
-            key: answer.into(),
+            key: required.into(),
         },
-        cause: Box::new(OpenDependency {
-            path: path.into(),
-            read: only_read(helper),
-            outstanding: Root {
-                receiver,
-                key: required.into(),
-            },
-        }),
     };
-    assert_eq!(linker.resolve(api.tree.file).err(), Some(expected));
+    let Err(LinkError::Source(SourceLinkError::SelectsOpenMember {
+        at,
+        selected,
+        cause,
+        ..
+    })) = linker.resolve(api.tree.file)
+    else {
+        panic!("expected an open selection");
+    };
+    assert_eq!(at, at_expected);
+    assert_eq!(
+        selected,
+        Root {
+            receiver,
+            key: answer.into()
+        }
+    );
+    assert_eq!(*cause, cause_expected);
 }
 
 /// Checking the generated forwarder demands the provider's member in its own receiver.
@@ -86,11 +97,12 @@ fn forwarder_demands_its_anchored_provider() {
             .unwrap()
     });
     let key = ValueName::new(names.intern("x")).into();
-    let Err(LinkError::SelectsOpenMember {
+    let Err(LinkError::Source(SourceLinkError::SelectsOpenMember {
         at,
         selected,
         cause,
-    }) = linker.resolve(scope.tree.file)
+        ..
+    })) = linker.resolve(scope.tree.file)
     else {
         panic!("expected provider selection to fail")
     };
@@ -131,11 +143,12 @@ fn entry_requires_closure_through_relative_child_reads() {
            main = api::answer }",
         &[],
     );
-    let Err(LinkError::SelectsOpenMember {
+    let Err(LinkError::Source(SourceLinkError::SelectsOpenMember {
         at: At::Entry,
         selected,
         cause,
-    }) = Linker::new(bound).unwrap().resolve(entry.file)
+        ..
+    })) = Linker::new(bound).unwrap().resolve(entry.file)
     else {
         panic!("expected an open entry point");
     };

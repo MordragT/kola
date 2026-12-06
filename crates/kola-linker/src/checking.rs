@@ -12,7 +12,7 @@
 //! each of the file's own public slots.
 
 use crate::{
-    Definition, LinkError, Linker, Origin, Part, Receiver, Target,
+    Definition, LinkError, Linker, Origin, Part, Receiver, SourceLinkError, Target, diagnostic,
     open::DeclarationParts,
     receiver::{At, Demand, Root, Seed},
 };
@@ -104,10 +104,16 @@ impl Checking {
 
     /// Order definitions, then verify every selection demand before returning the reads.
     pub(super) fn finish(self, linker: &Linker) -> Result<Checked, LinkError> {
-        let order = self
-            .dependencies
-            .topological_sort()
-            .map_err(|cycle| LinkError::DependencyCycle(cycle.path().to_vec()))?;
+        let order = self.dependencies.topological_sort().map_err(|cycle| {
+            let path = cycle.path();
+            let span =
+                |definition: &Definition| diagnostic::origin(&linker.bound, definition.origin);
+            SourceLinkError::DependencyCycle {
+                loc: span(&path[0]),
+                path: path.to_vec(),
+                related: path[1..path.len() - 1].iter().map(span).collect(),
+            }
+        })?;
         if !self.sources.is_empty() {
             let reached = self
                 .dependencies
@@ -214,11 +220,20 @@ impl Checking {
                 .definitions(linker)
                 .find_map(|definition| reached.chain(definition))
             {
-                return Err(LinkError::SelectsOpenMember {
+                let cause = self.open_dependency(path);
+                let bound = &linker.bound;
+                let loc = match demand.at {
+                    At::Entry => diagnostic::origin(bound, cause.path[0].origin),
+                    at => diagnostic::selection(bound, at),
+                };
+                return Err(SourceLinkError::SelectsOpenMember {
+                    loc,
                     at: demand.at,
                     selected: demand.root,
-                    cause: Box::new(self.open_dependency(path)),
-                });
+                    read_loc: diagnostic::occurrence(bound, cause.read),
+                    cause: Box::new(cause),
+                }
+                .into());
             }
         }
         Ok(())
