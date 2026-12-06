@@ -27,8 +27,6 @@ use kola_typer::{
     print::TypeDecorator,
 };
 
-pub enum DriverOptions {}
-
 pub struct Driver {
     io: Arc<dyn FileSystem>,
     arena: Bump,

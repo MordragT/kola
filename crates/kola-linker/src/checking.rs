@@ -295,7 +295,10 @@ mod tests {
         BoundModuleExpr,
         fixture::{Project, bind_project},
     };
-    use kola_tree::node::{Bind, ModuleName, ValueName};
+    use kola_tree::{
+        node::{BinaryExpr, ModuleName, QualifiedExpr, ValueName},
+        prelude::Run,
+    };
 
     /// Repeated reads retain separate syntax addresses. Plain operands, unmatched provider
     /// members and an internal child read add no selection demands.
@@ -353,27 +356,30 @@ mod tests {
         let BoundModuleExpr::Literal(caller) = bound.module_expr(expr) else {
             panic!("expected caller literal");
         };
-        let main = bound.module(caller).unwrap().declarations.values
+        let run = bound.module(caller).unwrap().declarations.values
             [&ValueName::new(names.intern("run"))]
             .declaration;
-        let reads = &bound
-            .declaration_references(caller.site(Bind::Value(main)))
-            .unwrap()
-            .implementation;
-        assert_eq!(reads.len(), 2);
-        assert_ne!(reads[0], reads[1]);
-        for &read in reads {
-            let ReferenceId::Value(id) = read else {
-                panic!("expected a qualified value")
-            };
-            let path = caller.site(bound.node(caller.site(id)).module_path.unwrap());
+        let body = run
+            .query()
+            .project_opt_as::<BinaryExpr, _>(|decl| decl.value)
+            .assert_some();
+        let (lhs, rhs) = (
+            body.project_as::<QualifiedExpr, _>(|expr| expr.lhs)
+                .get_row(),
+            body.project_as::<QualifiedExpr, _>(|expr| expr.rhs)
+                .get_row(),
+        )
+            .run(bound.tree(caller));
+        assert_ne!(lhs.0, rhs.0);
+        for (id, expr) in [lhs, rhs] {
+            let path = caller.site(expr.module_path.expect("expected a module-qualified read"));
             expected.push(Demand {
                 root: child_root,
                 at: At::Segment { path, index: 1 },
             });
             expected.push(Demand {
                 root: x_root,
-                at: At::Terminal(caller.site(read)),
+                at: At::Terminal(caller.site(ReferenceId::Value(id))),
             });
         }
 

@@ -19,13 +19,31 @@ fn public_private_and_local_shadowing_are_distinct() {
     let file = context.entry.unwrap();
     let source = &program.trees()[&file];
     let tree = source.root_tree();
-    let module = program.module(TreeId::new(file, source.root)).unwrap();
-    let mut reads =
-        RelationIds::<QualifiedExpr>::ids(tree).map(|id| module.value_reference(id).unwrap());
-    assert!(
-        matches!(reads.next(),Some(BoundValue::Private(site)) if tree.get(tree.get(site.node).vis) == &Vis::Private)
-    );
-    assert!(matches!(reads.next(), Some(BoundValue::Public(_))));
+    let tree_id = TreeId::new(file, source.root);
+    let module = program.module(tree_id).unwrap();
+    let syntax_and_bindings = (tree, module.references());
+    let reads: Vec<_> = query::<QualifiedExpr>()
+        .left_join::<BoundValue>()
+        .iter(
+            &syntax_and_bindings,
+            RelationIds::<QualifiedExpr>::ids(tree),
+        )
+        .collect();
+    let [
+        (helper_read, Some(BoundValue::Private(helper))),
+        (public_read, Some(BoundValue::Public(public))),
+        (_, Some(BoundValue::Local(parameter))),
+        (_, Some(BoundValue::Local(local))),
+    ] = reads.as_slice()
+    else {
+        panic!("expected private, public, parameter, and let reads: {reads:?}");
+    };
+
+    assert_eq!(helper.tree, tree_id);
+    let helper = program.node(*helper);
+    assert_eq!(helper.vis.get(tree), &Vis::Private);
+    assert_eq!(helper.name.get(tree), helper_read.source.get(tree));
+    assert_eq!(public, public_read.source.get(tree));
     let lambda = TotalRelation::<LambdaExpr, LambdaExpr>::rows(tree)
         .next()
         .unwrap()
@@ -34,9 +52,8 @@ fn public_private_and_local_shadowing_are_distinct() {
         .next()
         .unwrap()
         .1;
-    assert!(matches!(reads.next(),Some(BoundValue::Local(site)) if site.node == lambda.param));
-    assert!(matches!(reads.next(),Some(BoundValue::Local(site)) if site.node == let_expr.name));
-    assert!(reads.next().is_none());
+    assert_eq!(*parameter, tree_id.site(lambda.param));
+    assert_eq!(*local, tree_id.site(let_expr.name));
 }
 
 /// An alias and a body may use the same path spelling with different anchors.

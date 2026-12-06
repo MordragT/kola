@@ -13,31 +13,14 @@ pub struct Cli {
 
 #[derive(clap::Subcommand, Debug)]
 pub enum Cmd {
-    Parse {
-        path: Utf8PathBuf,
-    },
-    Bind {
-        path: Utf8PathBuf,
-    },
-    #[command(alias = "resolve")]
-    Link {
-        path: Utf8PathBuf,
-    },
-    TypeCheck {
-        path: Utf8PathBuf,
-    },
-    Compile {
-        path: Utf8PathBuf,
-    },
-    Run {
-        path: Utf8PathBuf,
-    },
-    Test {
-        path: Utf8PathBuf,
-    },
-    Doc {
-        path: Utf8PathBuf,
-    },
+    Parse { path: Utf8PathBuf },
+    Bind { path: Utf8PathBuf },
+    Link { path: Utf8PathBuf },
+    TypeCheck { path: Utf8PathBuf },
+    Compile { path: Utf8PathBuf },
+    Run { path: Utf8PathBuf },
+    Test { path: Utf8PathBuf },
+    Doc { path: Utf8PathBuf },
 }
 
 fn main() -> io::Result<()> {
