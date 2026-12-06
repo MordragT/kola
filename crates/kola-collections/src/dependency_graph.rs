@@ -44,6 +44,34 @@ impl<T: fmt::Display> fmt::Display for CycleError<T> {
     }
 }
 
+/// Nodes reached from a set of sources, with a shortest dependency chain to a source.
+#[derive(Debug, Clone)]
+pub struct Reach<T> {
+    predecessors: HashMap<T, Predecessor<T>>,
+}
+
+/// The dependency used to reach a node in the breadth-first traversal.
+#[derive(Debug, Clone, Copy)]
+enum Predecessor<T> {
+    Source,
+    Via(T),
+}
+
+impl<T: Eq + Hash + Copy> Reach<T> {
+    /// Return the chain from `item` to a source, including both endpoints.
+    /// A source has a one-item chain. An unreached item yields `None`.
+    pub fn chain(&self, mut item: T) -> Option<Vec<T>> {
+        let mut predecessor = *self.predecessors.get(&item)?;
+        let mut chain = vec![item];
+        while let Predecessor::Via(next) = predecessor {
+            item = next;
+            chain.push(item);
+            predecessor = self.predecessors[&item];
+        }
+        Some(chain)
+    }
+}
+
 /// Graph of dependencies between modules
 #[derive(Debug, Clone)]
 pub struct DependencyGraph<T> {
@@ -109,29 +137,25 @@ impl<T: Eq + Hash + Copy> DependencyGraph<T> {
         self.reverse.entry(to).or_default().insert(from);
     }
 
-    /// Everything that transitively depends on any of `sources`. Each reached item maps
-    /// to the dependency it was reached through, and sources map to `None`. Breadth-first,
-    /// so the recorded chain back to a source is a shortest one. Safe on cyclic graphs.
-    pub fn dependents_closure(
-        &self,
-        sources: impl IntoIterator<Item = T>,
-    ) -> HashMap<T, Option<T>> {
-        let mut reached = HashMap::new();
+    /// Reach the sources and everything that transitively depends on them.
+    /// Breadth-first traversal preserves a shortest witness even in a cyclic graph.
+    pub fn dependents_closure(&self, sources: impl IntoIterator<Item = T>) -> Reach<T> {
+        let mut predecessors = HashMap::new();
         let mut queue = VecDeque::new();
         for source in sources {
-            if reached.insert(source, None).is_none() {
+            if predecessors.insert(source, Predecessor::Source).is_none() {
                 queue.push_back(source);
             }
         }
         while let Some(item) = queue.pop_front() {
             for &dependent in self.dependents_of(item) {
-                if let Entry::Vacant(slot) = reached.entry(dependent) {
-                    slot.insert(Some(item));
+                if let Entry::Vacant(slot) = predecessors.entry(dependent) {
+                    slot.insert(Predecessor::Via(item));
                     queue.push_back(dependent);
                 }
             }
         }
-        reached
+        Reach { predecessors }
     }
 
     /// Perform a topological sort of the modules
@@ -211,5 +235,28 @@ impl<T: Eq + Hash + Copy> DependencyGraph<T> {
 
         let graph = root.build();
         graphwiz::render_digraph(&graph)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closure_chains_end_at_the_nearest_source() {
+        let mut graph = DependencyGraph::new();
+        graph.add_dependency(2, 1);
+        graph.add_dependency(3, 2);
+        graph.add_dependency(1, 3);
+        graph.add_dependency(4, 3);
+        graph.add_dependency(4, 5);
+        graph.add_node(6);
+
+        let reached = graph.dependents_closure([1, 1, 5]);
+
+        assert_eq!(reached.chain(1), Some(vec![1]));
+        assert_eq!(reached.chain(3), Some(vec![3, 2, 1]));
+        assert_eq!(reached.chain(4), Some(vec![4, 5]));
+        assert_eq!(reached.chain(6), None);
     }
 }

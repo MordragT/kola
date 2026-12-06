@@ -4,7 +4,7 @@ use kola_interner::StrInterner;
 use kola_print::prelude::*;
 use kola_span::{Diagnostic, Issue, Report, SourceManager};
 use kola_tree::{
-    node::{ModuleName, ModuleTypeBind, TypeBind, ValueBind},
+    node::{ModuleName, TypeBind, ValueBind},
     print::{Decorators, TreePrinter},
     source::TreeMap,
 };
@@ -19,7 +19,7 @@ use crate::{
     order::{NamespaceGraphs, OrderKind},
     print::ResolutionDecorator,
     refs::{ReferenceJobs, resolve_refs},
-    symbol::{ModuleGraph, ModuleSym, ModuleTypeSym, TypeSym, ValueSym},
+    symbol::{ModuleGraph, ModuleSym, TypeSym, ValueSym},
 };
 
 struct Workspace {
@@ -32,7 +32,6 @@ struct Workspace {
     aliases: Vec<AliasJob>,
     value_graphs: NamespaceGraphs<ValueSym, ValueBind>,
     type_graphs: NamespaceGraphs<TypeSym, TypeBind>,
-    module_type_graphs: NamespaceGraphs<ModuleTypeSym, ModuleTypeBind>,
     module_graph: ModuleGraph,
     module_order: Vec<ModuleSym>,
     super_name: ModuleName,
@@ -50,7 +49,6 @@ impl Workspace {
             aliases: Vec::new(),
             value_graphs: NamespaceGraphs::new(),
             type_graphs: NamespaceGraphs::new(),
-            module_type_graphs: NamespaceGraphs::new(),
             module_graph: ModuleGraph::new(),
             module_order: Vec::new(),
             super_name,
@@ -114,7 +112,6 @@ pub fn resolve(
                 &mut workspace.entry_points,
                 &mut workspace.value_graphs,
                 &mut workspace.type_graphs,
-                &mut workspace.module_type_graphs,
                 &mut workspace.module_graph,
                 &mut workspace.references,
             );
@@ -183,14 +180,6 @@ pub fn resolve(
 
     workspace.module_order = module_order;
 
-    let module_type_orders = workspace
-        .module_type_graphs
-        .orders(report, OrderKind::ModuleTypes);
-
-    if !report.is_empty() {
-        return Ok(workspace.finish());
-    }
-
     let type_orders = workspace.type_graphs.orders(report, OrderKind::Types);
 
     if !report.is_empty() {
@@ -204,12 +193,7 @@ pub fn resolve(
     }
 
     for (sym, module) in workspace.modules.iter_mut() {
-        module.orders = ModuleOrders::from_namespace_orders(
-            &value_orders,
-            &type_orders,
-            &module_type_orders,
-            sym,
-        );
+        module.orders = ModuleOrders::from_namespace_orders(&value_orders, &type_orders, sym);
     }
 
     for (source_id, sym) in &workspace.index.files {
@@ -236,9 +220,7 @@ pub fn resolve(
 fn check_root(modules: &ModuleTable, root: ModuleSym, report: &mut Report) {
     let module = &modules[root];
 
-    if module.members.outstanding_values().next().is_some()
-        || module.members.outstanding_modules().next().is_some()
-    {
+    if module.members.outstanding_values().next().is_some() {
         report.add_diagnostic(
             Diagnostic::error(module.loc, "Entry module has outstanding members")
                 .with_help("Supply all abstract members of the entry module before running it."),

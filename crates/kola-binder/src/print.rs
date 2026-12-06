@@ -3,7 +3,7 @@
 use kola_print::prelude::*;
 use kola_tree::{node::AnyId, print::Decorator};
 
-use crate::{BoundModuleType, BoundType, BoundValue, ModuleBindings, ModuleHead, SourceSite};
+use crate::{BoundType, BoundValue, ModuleBindings, ModuleHead, SourceSite};
 
 /// Adds binding annotations to one source tree. Compose it with other tree
 /// decorators to display later phases alongside the lexical bindings.
@@ -26,15 +26,6 @@ impl<'a> Decorator<'a> for BindingDecorator<'a> {
                 BoundType::Public(_) => "public type".into(),
                 BoundType::Qualified(_) => "qualified type".into(),
             }),
-            AnyId::QualifiedModuleType(id) => {
-                self.0
-                    .module_type_reference(id)
-                    .map(|binding| match binding {
-                        BoundModuleType::Private(site) => site_label("private module type", *site),
-                        BoundModuleType::Public(_) => "public module type".into(),
-                        BoundModuleType::Qualified(_) => "qualified module type".into(),
-                    })
-            }
             AnyId::ModulePath(id) => self.0.module_path(id).map(|head| match head {
                 ModuleHead::Public(_) => "public module head".into(),
                 ModuleHead::Private(site) => site_label("private module head", *site),

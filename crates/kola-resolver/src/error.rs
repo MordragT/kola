@@ -10,9 +10,6 @@ pub fn name_collision(
     use NamespaceKind::*;
 
     let help = match (this.0, other.0) {
-        (ModuleType, ModuleType) => {
-            "Module type bindings must have distinct names from Module type bindings."
-        }
         (Module, Module) => "Module bindings must have distinct names from Module bindings.",
         (Module, Value) => "Module bindings must have distinct names from Value bindings.",
         (Module, Type) => "Module bindings must have distinct names from Type bindings.",
@@ -26,7 +23,6 @@ pub fn name_collision(
     };
 
     match this.0 {
-        ModuleType => NameCollision::module_type_bind(this.1, other.1, help),
         Module => NameCollision::module_bind(this.1, other.1, help),
         Value => NameCollision::value_bind(this.1, other.1, help),
         Type => NameCollision::type_bind(this.1, other.1, help),
@@ -51,11 +47,6 @@ pub enum NameCollision {
         other: Loc,
         help: &'static str,
     },
-    ModuleTypeBind {
-        span: Loc,
-        other: Loc,
-        help: &'static str,
-    },
 }
 
 impl NameCollision {
@@ -72,11 +63,6 @@ impl NameCollision {
     #[inline]
     pub const fn module_bind(span: Loc, other: Loc, help: &'static str) -> Self {
         NameCollision::ModuleBind { span, other, help }
-    }
-
-    #[inline]
-    pub const fn module_type_bind(span: Loc, other: Loc, help: &'static str) -> Self {
-        NameCollision::ModuleTypeBind { span, other, help }
     }
 }
 
@@ -98,12 +84,6 @@ impl From<NameCollision> for Diagnostic {
                     .with_trace([("This module bind here".to_owned(), other)])
                     .with_help(help)
             }
-            NameCollision::ModuleTypeBind { span, other, help } => Diagnostic::error(
-                span,
-                "A module type bind with the same name was defined before",
-            )
-            .with_trace([("This module type bind here".to_owned(), other)])
-            .with_help(help),
         }
     }
 }

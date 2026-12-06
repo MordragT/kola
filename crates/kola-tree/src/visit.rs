@@ -28,7 +28,6 @@ macro_rules! impl_visitable {
 }
 
 impl_visitable!(
-    ModuleTypeName,
     ModuleName,
     KindName,
     TypeName,
@@ -94,7 +93,6 @@ impl_visitable!(
     ValueBind,
     TypeBind,
     ModuleBind,
-    ModuleTypeBind,
     Bind,
     ModuleError,
     ModuleBody,
@@ -103,25 +101,11 @@ impl_visitable!(
     ModuleImport,
     ModuleMergeExpr,
     ModuleExpr,
-    SpecError,
-    ValueSpec,
-    ModuleSpec,
-    Spec,
-    ConcreteModuleType,
-    QualifiedModuleType,
-    ModuleType,
 );
 
 pub trait Visitor<M: 'static> {
     type BreakValue;
 
-    fn visit_module_type_name(
-        &mut self,
-        _id: Id<node::ModuleTypeName>,
-        _tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        ControlFlow::Continue(())
-    }
     fn visit_module_name(
         &mut self,
         _id: Id<node::ModuleName>,
@@ -1319,21 +1303,10 @@ pub trait Visitor<M: 'static> {
         id: Id<node::ModuleBind>,
         tree: &Tree<M>,
     ) -> ControlFlow<Self::BreakValue> {
-        let node::ModuleBind {
-            vis,
-            name,
-            ty,
-            value,
-        } = *tree.get(id);
+        let node::ModuleBind { vis, name, value } = *tree.get(id);
         self.visit_vis(vis, tree)?;
         self.visit_module_name(name, tree)?;
-        if let Some(t) = ty {
-            self.visit_module_type(t, tree)?;
-        }
-        if let Some(v) = value {
-            self.visit_module_expr(v, tree)?;
-        }
-        ControlFlow::Continue(())
+        self.visit_module_expr(value, tree)
     }
     fn visit_module_bind(
         &mut self,
@@ -1341,25 +1314,6 @@ pub trait Visitor<M: 'static> {
         tree: &Tree<M>,
     ) -> ControlFlow<Self::BreakValue> {
         self.walk_module_bind(id, tree)
-    }
-
-    fn walk_module_type_bind(
-        &mut self,
-        id: Id<node::ModuleTypeBind>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        let node::ModuleTypeBind { vis, name, ty } = *tree.get(id);
-        self.visit_vis(vis, tree)?;
-        self.visit_module_type_name(name, tree)?;
-        self.visit_module_type(ty, tree)?;
-        ControlFlow::Continue(())
-    }
-    fn visit_module_type_bind(
-        &mut self,
-        id: Id<node::ModuleTypeBind>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        self.walk_module_type_bind(id, tree)
     }
 
     fn walk_module_merge_expr(
@@ -1394,124 +1348,10 @@ pub trait Visitor<M: 'static> {
             Value(id) => self.visit_value_bind(id, tree),
             Type(id) => self.visit_type_bind(id, tree),
             Module(id) => self.visit_module_bind(id, tree),
-            ModuleType(id) => self.visit_module_type_bind(id, tree),
             Error(id) => self.visit_bind_error(id, tree),
         }
     }
     fn visit_bind(&mut self, id: Id<node::Bind>, tree: &Tree<M>) -> ControlFlow<Self::BreakValue> {
         self.walk_bind(id, tree)
-    }
-
-    fn visit_spec_error(
-        &mut self,
-        _id: Id<node::SpecError>,
-        _tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        ControlFlow::Continue(())
-    }
-
-    fn walk_value_spec(
-        &mut self,
-        id: Id<node::ValueSpec>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        let node::ValueSpec { name, ty } = *tree.get(id);
-        self.visit_value_name(name, tree)?;
-        self.visit_type_scheme(ty, tree)?;
-        ControlFlow::Continue(())
-    }
-    fn visit_value_spec(
-        &mut self,
-        id: Id<node::ValueSpec>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        self.walk_value_spec(id, tree)
-    }
-
-    fn walk_module_spec(
-        &mut self,
-        id: Id<node::ModuleSpec>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        let node::ModuleSpec { name, ty } = *tree.get(id);
-        self.visit_module_name(name, tree)?;
-        self.visit_module_type(ty, tree)?;
-        ControlFlow::Continue(())
-    }
-    fn visit_module_spec(
-        &mut self,
-        id: Id<node::ModuleSpec>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        self.walk_module_spec(id, tree)
-    }
-
-    fn walk_spec(&mut self, id: Id<node::Spec>, tree: &Tree<M>) -> ControlFlow<Self::BreakValue> {
-        use node::Spec::*;
-        match *tree.get(id) {
-            Value(id) => self.visit_value_spec(id, tree),
-            Module(id) => self.visit_module_spec(id, tree),
-            Error(id) => self.visit_spec_error(id, tree),
-        }
-    }
-    fn visit_spec(&mut self, id: Id<node::Spec>, tree: &Tree<M>) -> ControlFlow<Self::BreakValue> {
-        self.walk_spec(id, tree)
-    }
-
-    fn walk_concrete_module_type(
-        &mut self,
-        id: Id<node::ConcreteModuleType>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        for spec_id in tree.get_slice(id.get(tree).0).iter().copied() {
-            self.visit_spec(spec_id, tree)?;
-        }
-        ControlFlow::Continue(())
-    }
-    fn visit_concrete_module_type(
-        &mut self,
-        id: Id<node::ConcreteModuleType>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        self.walk_concrete_module_type(id, tree)
-    }
-
-    fn walk_qualified_module_type(
-        &mut self,
-        id: Id<node::QualifiedModuleType>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        let node::QualifiedModuleType { path, ty } = *tree.get(id);
-        if let Some(p) = path {
-            self.visit_module_path(p, tree)?;
-        }
-        self.visit_module_type_name(ty, tree)?;
-        ControlFlow::Continue(())
-    }
-    fn visit_qualified_module_type(
-        &mut self,
-        id: Id<node::QualifiedModuleType>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        self.walk_qualified_module_type(id, tree)
-    }
-
-    fn walk_module_type(
-        &mut self,
-        id: Id<node::ModuleType>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        use node::ModuleType::*;
-        match *tree.get(id) {
-            Concrete(id) => self.visit_concrete_module_type(id, tree),
-            Qualified(id) => self.visit_qualified_module_type(id, tree),
-        }
-    }
-    fn visit_module_type(
-        &mut self,
-        id: Id<node::ModuleType>,
-        tree: &Tree<M>,
-    ) -> ControlFlow<Self::BreakValue> {
-        self.walk_module_type(id, tree)
     }
 }

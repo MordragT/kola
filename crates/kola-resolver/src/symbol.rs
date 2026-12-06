@@ -3,7 +3,7 @@ use enum_as_inner::EnumAsInner;
 use indexmap::IndexMap;
 use kola_collections::DependencyGraph;
 use kola_span::SourceId;
-use kola_tree::node::{ModuleNamespace, ModuleTypeNamespace, TypeNamespace, ValueNamespace};
+use kola_tree::node::{ModuleNamespace, TypeNamespace, ValueNamespace};
 use std::{
     fmt,
     marker::PhantomData,
@@ -90,16 +90,9 @@ impl<T: ?Sized> Default for Sym<T> {
     }
 }
 
-pub type ModuleTypeSym = Sym<ModuleTypeNamespace>;
 pub type ModuleSym = Sym<ModuleNamespace>;
 pub type TypeSym = Sym<TypeNamespace>;
 pub type ValueSym = Sym<ValueNamespace>;
-
-impl fmt::Display for ModuleTypeSym {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "mt{}", self.id())
-    }
-}
 
 impl fmt::Display for ModuleSym {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -121,7 +114,6 @@ impl fmt::Display for ValueSym {
 
 #[derive(Debug, EnumAsInner, From, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AnySym {
-    ModuleType(ModuleTypeSym),
     Module(ModuleSym),
     Type(TypeSym),
     Value(ValueSym),
@@ -130,7 +122,6 @@ pub enum AnySym {
 impl fmt::Display for AnySym {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ModuleType(symbol) => write!(f, "{}", symbol),
             Self::Module(symbol) => write!(f, "{}", symbol),
             Self::Type(symbol) => write!(f, "{}", symbol),
             Self::Value(symbol) => write!(f, "{}", symbol),

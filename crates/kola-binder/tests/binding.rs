@@ -114,12 +114,10 @@ fn path_heads_depend_on_source_scope_and_operand_position() {
 
 /// A quantified variable stays in scope through the annotated function body.
 #[test]
-fn schemes_bind_types_in_the_body_and_in_signatures() {
+fn schemes_bind_types_in_the_body() {
     let fixture = Fixture::parse(
         "{
         f : forall a . a -> a = fn x : a => x,
-        module backend : Backend,
-        module type Backend = { read : Num },
     }",
     );
     let file = fixture.file;
@@ -140,13 +138,6 @@ fn schemes_bind_types_in_the_body_and_in_signatures() {
         }
     }
     assert_eq!(locals, 3);
-    let sig = RelationIds::<QualifiedModuleType>::ids(tree)
-        .next()
-        .unwrap();
-    assert!(matches!(
-        module.module_type_reference(sig),
-        Some(BoundModuleType::Public(_))
-    ));
 }
 
 /// Independent binding failures are reported together.
@@ -216,12 +207,12 @@ fn forall_does_not_leak_into_the_next_declaration() {
     );
 }
 
-/// An outstanding module and a defined value may share a name.
+/// A module and a value may share a name.
 #[test]
 fn provider_fields_are_deferred_and_namespaces_stay_separate() {
     let fixture = Fixture::parse(
         "{
-        module api : { read : Num },
+        module api = { read : Num },
         api = 1,
         run = api::read,
         another = api,
@@ -266,7 +257,7 @@ fn downstream_can_follow_a_private_module_head() {
     };
     let owner = program.tree(site.tree);
     let backend = owner.get(site.node);
-    let ModuleExpr::Body(body) = owner.get(backend.value.unwrap()) else {
+    let ModuleExpr::Body(body) = owner.get(backend.value) else {
         panic!("expected an inline backend");
     };
 
@@ -294,14 +285,13 @@ fn reference_lists_follow_declaration_and_annotation_boundaries() {
     let mut fixture = Fixture::parse(
         "{
         type T = Num, f : T = fn x => let y = x in api::n,
-        module type S = { n : T }, module alias : S = api,
+        module alias = api,
         module api = { n = 1 },
     }",
     );
     let file = fixture.file;
     let f = ValueName::new(fixture.names.intern("f"));
     let alias = ModuleName::new(fixture.names.intern("alias"));
-    let s = ModuleTypeName::new(fixture.names.intern("S"));
     let api = ModuleName::new(fixture.names.intern("api"));
     let program = fixture.bind().unwrap();
     let module = program
@@ -325,22 +315,10 @@ fn reference_lists_follow_declaration_and_annotation_boundaries() {
         Some(&ModuleHead::Public(api))
     );
 
-    let named = reads(Bind::ModuleType(
-        module.declarations.module_types[&s].declaration,
-    ));
-    assert!(matches!(
-        named.implementation.as_slice(),
-        [ReferenceId::Type(_)]
-    ));
-    assert!(named.annotation.is_empty());
-
     let alias = reads(Bind::Module(
         module.declarations.modules[&alias].declaration,
     ));
-    assert!(matches!(
-        alias.annotation.as_slice(),
-        [ReferenceId::ModuleType(_)]
-    ));
+    assert!(alias.annotation.is_empty());
     assert!(matches!(
         alias.implementation.as_slice(),
         [ReferenceId::Operand(_)]

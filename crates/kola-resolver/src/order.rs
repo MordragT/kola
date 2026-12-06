@@ -150,7 +150,6 @@ impl<S, B> NamespaceOrders<S, B> {
 pub enum OrderKind {
     Values,
     Types,
-    ModuleTypes,
 }
 
 impl OrderKind {
@@ -158,7 +157,6 @@ impl OrderKind {
         match self {
             OrderKind::Values => "value",
             OrderKind::Types => "type",
-            OrderKind::ModuleTypes => "module type",
         }
     }
 
@@ -166,7 +164,6 @@ impl OrderKind {
         match self {
             OrderKind::Values => "Check for circular dependencies in value definitions.",
             OrderKind::Types => "Check for circular dependencies in type definitions.",
-            OrderKind::ModuleTypes => "Check for circular dependencies in module type definitions.",
         }
     }
 }

@@ -103,7 +103,7 @@ fn inherited_annotation_is_checked_in_the_effective_receiver() {
     let changed = program.bound().module(entry).unwrap().declarations.modules
         [&ModuleName::new(names.lookup("changed").unwrap())]
         .declaration;
-    let expr = program.bound().module_value(entry.site(changed)).unwrap();
+    let expr = program.bound().module_value(entry.site(changed));
     let receiver = program.linker.receiver_of(expr).unwrap();
     let key = ValueName::new(names.lookup("result").unwrap()).into();
     let definition = program.winner(receiver, key).unwrap();
@@ -154,7 +154,7 @@ fn named_receiver(program: &ResolvedProgram, names: &StrInterner, name: &str) ->
     let Bind::Module(id) = site.node else {
         panic!("expected module binding")
     };
-    let expr = program.bound().module_value(site.tree.site(id)).unwrap();
+    let expr = program.bound().module_value(site.tree.site(id));
     program.linker.receiver_of(expr).unwrap()
 }
 
@@ -336,4 +336,68 @@ fn instantiated_class_error_points_to_the_original_operator() {
     assert!(diagnostic.message.contains("comparable"), "{report:?}");
     let span = diagnostic.loc.span();
     assert_eq!(&source[span.start..span.end], "<");
+}
+
+/// An open child supplies a typed assumption. After linking, the same inherited
+/// body reads a checked provision through its generated child receiver.
+#[test]
+fn nested_value_assumptions_survive_deep_linking() {
+    for op in ["with", "using"] {
+        let (program, mut names, lexicon) = link(&format!(
+            "{{ module client = {{ module child = {{ n : Num }}, answer = child::n }},
+                module ready = client {op} {{ module child = {{ n = 1 }} }},
+                main = ready::answer }}"
+        ));
+        let mut report = Report::new();
+        let typed = type_check(&program, &mut names, &lexicon, &mut report);
+        assert!(report.is_empty(), "{op}: {report:?}");
+        for name in ["client", "ready"] {
+            let receiver = named_receiver(&program, &names, name);
+            let key = ValueName::new(names.lookup("answer").unwrap()).into();
+            let definition = program.winner(receiver, key).unwrap();
+            assert_eq!(
+                typed.scheme(definition).unwrap().as_mono().unwrap(),
+                &MonoType::NUM
+            );
+        }
+    }
+}
+
+/// A generated child is checked as part of a named composition even if its
+/// provision is unused by every other definition.
+#[test]
+fn unused_deep_provision_must_meet_its_contract() {
+    let (program, mut names, lexicon) = link(
+        r#"{ module client = { module child = { n : Num } },
+             module ready = client using { module child = { n = "wrong" } },
+             main = 0 }"#,
+    );
+    let mut report = Report::new();
+    type_check(&program, &mut names, &lexicon, &mut report);
+    assert!(
+        !report.is_empty(),
+        "expected the generated child's contract to be checked"
+    );
+}
+
+/// Reopening a contract in a generated child preserves its original lexical parent.
+#[test]
+fn generated_children_preserve_lexical_super_in_contracts() {
+    let (program, mut names, lexicon) = link(
+        "{ module base = { type T = Num, module child = { n : super::T } },
+           module ready = ({ type T = Str } over base) with { module child = { n = 1 } },
+           main = ready::child::n }",
+    );
+    let mut report = Report::new();
+    type_check(&program, &mut names, &lexicon, &mut report);
+    assert!(report.is_empty(), "{report:?}");
+}
+
+/// The comparison prelude supplies a nested value contract through deep using.
+#[test]
+fn comparison_prelude_uses_nested_value_requirements() {
+    let (program, mut names, lexicon) = link(include_str!("../../../prelude/prelude/cmp.kl"));
+    let mut report = Report::new();
+    type_check(&program, &mut names, &lexicon, &mut report);
+    assert!(report.is_empty(), "{report:?}");
 }

@@ -20,13 +20,6 @@ use super::primitives::*;
 // Name parsers
 // ---------------------------------------------------------------------------
 
-pub const fn module_type_name_parser<'t>() -> impl const KolaCombinator<'t, Id<node::ModuleTypeName>>
-{
-    upper_symbol(Symbol::ModuleType)
-        .map(node::ModuleTypeName::new)
-        .to_node()
-}
-
 pub const fn module_name_parser<'t>() -> impl const KolaCombinator<'t, Id<node::ModuleName>> {
     lower_symbol(Symbol::Module)
         .map(node::ModuleName::new)
@@ -223,49 +216,16 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleBody>> for ModuleCombinator {
 
         let module_bind = group((
             vis_parser(),
-            kw(KwT::MODULE).ignore_then(module_name_parser()),
-            ctrl(CtrlT::COLON)
-                .ignore_then(module_type_parser().throw("Expected module type after ':'"))
-                .or_not(),
-            op(OpT::ASSIGN).ignore_then(module_expr_parser()).or_not(),
-        ))
-        .map_with(|(vis, name, ty, value), loc, input: &mut ParseInput<'t>| {
-            let state: &mut State = input.state();
-
-            if ty.is_none() && value.is_none() {
-                let mut report = Report::new();
-                report.add_issue(
-                    Issue::error("Module binding needs either a signature or a body", 0).with_help(
-                        "Write `module m : S` for an abstract submodule or `module m = M`.",
-                    ),
-                );
-                state.recovered.append(report);
-
-                return state.insert_as::<node::Bind, _>(node::BindError, loc);
-            }
-
-            let bind = node::ModuleBind {
-                vis,
-                name,
-                ty,
-                value,
-            };
-            let bind = state.insert(bind, loc);
-            state.insert(node::Bind::Module(bind), loc)
-        });
-
-        let module_type_bind = group((
-            vis_parser(),
-            kw(KwT::MODULE).ignore_then(kw(KwT::TYPE).ignore_then(
-                module_type_name_parser().throw("Expected module type name after 'module type'"),
-            )),
+            kw(KwT::MODULE)
+                .ignore_then(module_name_parser().throw("Expected module name after 'module'")),
             op(OpT::ASSIGN)
-                .ignore_then(module_type_parser().throw("Expected module type after '='")),
+                .throw("Expected '=' after module name")
+                .ignore_then(module_expr_parser().throw("Expected module expression after '='")),
         ))
-        .map_to_node(|(vis, name, ty)| node::ModuleTypeBind { vis, name, ty })
+        .map_to_node(|(vis, name, value)| node::ModuleBind { vis, name, value })
         .to_bind();
 
-        let bind = choice((module_type_bind, module_bind, type_bind, value_bind));
+        let bind = choice((module_bind, type_bind, value_bind));
 
         bind.separated_by(ctrl(CtrlT::COMMA))
             .allow_trailing()
@@ -280,65 +240,6 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleBody>> for ModuleCombinator {
             .collect::<Slice<_>>()
             .map_to_node(node::ModuleBody)
             .delimited_by(open_delim(OpenT::BRACE), close_delim(CloseT::BRACE))
-    };
-}
-
-pub const fn module_type_parser<'t>() -> OpaqueFn<ParseInput<'t>, Id<node::ModuleType>> {
-    lazy::<ParseInput<'t>, Id<node::ModuleType>, ModuleTypeCombinator>()
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct ModuleTypeCombinator;
-
-impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleType>> for ModuleTypeCombinator {
-    type Combinator = impl const KolaCombinator<'t, Id<node::ModuleType>>;
-    const COMBINATOR: Self::Combinator = {
-        let module_type = module_type_parser();
-
-        let value_spec = value_name_parser()
-            .then(
-                ctrl(CtrlT::COLON)
-                    .ignore_then(type_scheme_parser().throw("Expected type annotation after ':'")),
-            )
-            .map_to_node(|(name, ty)| node::ValueSpec { name, ty })
-            .to_spec();
-
-        let module_spec = kw(KwT::MODULE)
-            .ignore_then(module_name_parser().throw("Expected module name after 'module'"))
-            .then(ctrl(CtrlT::COLON).ignore_then(module_type))
-            .map_to_node(|(name, ty)| node::ModuleSpec { name, ty })
-            .to_spec();
-
-        let spec = choice((value_spec, module_spec));
-
-        let concrete = spec
-            .separated_by(ctrl(CtrlT::COMMA))
-            .allow_trailing()
-            .catch(
-                skip_until(|t| *t == CtrlT::COMMA.0),
-                |loc, report, input| {
-                    let state: &mut State = input.state();
-                    state.recovered.append(report);
-                    state.insert_as::<node::Spec, _>(node::SpecError, loc)
-                },
-            )
-            .collect::<Slice<_>>()
-            .map_to_node(node::ConcreteModuleType)
-            .delimited_by(open_delim(OpenT::BRACE), close_delim(CloseT::BRACE))
-            .to_module_type();
-
-        let qualified = module_name_parser()
-            .then_ignore(ctrl(CtrlT::DOUBLE_COLON))
-            .repeated()
-            .at_least(1)
-            .collect::<Slice<_>>()
-            .map_to_node(node::ModulePath)
-            .or_not()
-            .then(module_type_name_parser())
-            .map_to_node(|(path, ty)| node::QualifiedModuleType { path, ty })
-            .to_module_type();
-
-        concrete.or(qualified)
     };
 }
 
@@ -1272,13 +1173,12 @@ mod tests {
 
     use kola_combinators::parser::Parser;
     use kola_interner::StrInterner;
-    use kola_span::SourceManager;
     use kola_span::io::MockFileSystem;
+    use kola_span::{Diagnostic, SourceManager};
     use kola_tree::prelude::*;
 
     use super::{
-        expr_parser, module_parser, module_type_parser, pat_parser, type_bind_parser, type_parser,
-        type_scheme_parser,
+        expr_parser, module_parser, pat_parser, type_bind_parser, type_parser, type_scheme_parser,
     };
     use crate::{
         lexer::{TokenOutput, try_tokenize},
@@ -1290,6 +1190,18 @@ mod tests {
         parser: P,
         interner: &'t mut StrInterner,
     ) -> ParseResult<T>
+    where
+        T: Debug,
+        P: Parser<ParseInput<'t>, T>,
+    {
+        parse_str_with(text, parser, interner).unwrap()
+    }
+
+    fn parse_str_with<'t, T, P>(
+        text: &'t str,
+        parser: P,
+        interner: &'t mut StrInterner,
+    ) -> Result<ParseResult<T>, Diagnostic>
     where
         T: Debug,
         P: Parser<ParseInput<'t>, T>,
@@ -1306,7 +1218,7 @@ mod tests {
 
         let input = ParseInput::new(root_id, token_map[&root_id].clone(), interner);
 
-        try_parse_with(input, parser).unwrap()
+        try_parse_with(input, parser)
     }
 
     #[test]
@@ -2148,28 +2060,19 @@ mod tests {
     }
 
     #[test]
-    fn module_type() {
-        let mut interner = StrInterner::default();
-
-        let ParseResult { node, builder, .. } =
-            try_parse_str_with("{ x : Num }", module_type_parser(), &mut interner);
-
-        let concrete = node.query().cast::<node::ConcreteModuleType>();
-        let specs = concrete.project_slice(|spec| spec.0).assert_len(1);
-        let value_spec = specs.nth(0).cast::<node::ValueSpec>();
-
-        value_spec
-            .then(|spec| {
-                (
-                    spec.project(|s| s.name).assert_name("x", &interner),
-                    spec.project(|s| s.ty)
-                        .project(|s| s.ty)
-                        .cast::<node::QualifiedType>()
-                        .project(|q| q.ty)
-                        .assert_name("Num", &interner),
-                )
-            })
-            .run(&builder);
+    fn requires_a_module_name_and_body() {
+        for source in [
+            "{ module type S = {} }",
+            "{ module child : S }",
+            "{ module child : {} = {} }",
+            "{ module child }",
+            "{ module child = }",
+        ] {
+            let mut interner = StrInterner::default();
+            if let Ok(parsed) = parse_str_with(source, module_parser(), &mut interner) {
+                assert!(!parsed.recovered.is_empty(), "accepted {source}");
+            }
+        }
     }
 
     #[test]
@@ -2186,9 +2089,7 @@ mod tests {
         let binds = node.query().project_slice(|body| body.0).assert_len(1);
         let module_bind = binds.nth(0).cast::<node::ModuleBind>();
         let module_bind_id = module_bind.get_id().run(&builder);
-        let Some(value) = builder.get(module_bind_id).value else {
-            panic!("expected an inline module body");
-        };
+        let value = builder.get(module_bind_id).value;
         let module_ref = match *builder.get(value) {
             node::ModuleExpr::Body(module_ref) => module_ref,
             _ => panic!("expected an inline module body"),
@@ -2201,85 +2102,8 @@ mod tests {
             .expect("nested module tree missing");
 
         module_bind
-            .then(|bind| {
-                (
-                    bind.project(|b| b.name).assert_name("m", &interner),
-                    bind.project_opt(|b| b.ty).assert_none(),
-                )
-            })
-            .run(&builder);
-
-        child
-            .root_id()
-            .query()
-            .project_slice(|body| body.0)
-            .assert_len(1)
-            .nth(0)
-            .cast::<node::ValueBind>()
-            .then(|bind| {
-                (
-                    bind.project(|b| b.name).assert_name("x", &interner),
-                    bind.project_opt_as::<node::LiteralExpr, _>(|b| b.value)
-                        .assert_some()
-                        .assert_eq(node::LiteralExpr::Num(10.0)),
-                )
-            })
-            .run(child);
-    }
-
-    #[test]
-    fn nested_module_with_type() {
-        let mut interner = StrInterner::default();
-
-        let ParseResult {
-            node,
-            builder,
-            modules,
-            ..
-        } = try_parse_str_with(
-            "{ module m : { x : Num } = { x = 10 } }",
-            module_parser(),
-            &mut interner,
-        );
-
-        let binds = node.query().project_slice(|body| body.0).assert_len(1);
-        let module_bind = binds.nth(0).cast::<node::ModuleBind>();
-        let module_bind_id = module_bind.get_id().run(&builder);
-        let Some(value) = builder.get(module_bind_id).value else {
-            panic!("expected an inline module body");
-        };
-        let module_ref = match *builder.get(value) {
-            node::ModuleExpr::Body(module_ref) => module_ref,
-            _ => panic!("expected an inline module body"),
-        };
-        let module_key = builder.get(module_ref).0;
-        let child = modules
-            .iter()
-            .find(|(key, _)| *key == module_key)
-            .map(|(_, tree)| tree)
-            .expect("nested module tree missing");
-
-        module_bind
-            .then(|bind| {
-                (
-                    bind.project(|b| b.name).assert_name("m", &interner),
-                    bind.project_opt_as::<node::ConcreteModuleType, _>(|b| b.ty)
-                        .project_slice(|spec| spec.0)
-                        .assert_len(1)
-                        .nth(0)
-                        .cast::<node::ValueSpec>()
-                        .then(|spec| {
-                            (
-                                spec.project(|s| s.name).assert_name("x", &interner),
-                                spec.project(|s| s.ty)
-                                    .project(|s| s.ty)
-                                    .cast::<node::QualifiedType>()
-                                    .project(|q| q.ty)
-                                    .assert_name("Num", &interner),
-                            )
-                        }),
-                )
-            })
+            .project(|b| b.name)
+            .assert_name("m", &interner)
             .run(&builder);
 
         child
@@ -2329,39 +2153,6 @@ mod tests {
     }
 
     #[test]
-    fn abstract_module_bind() {
-        let mut interner = StrInterner::default();
-
-        let ParseResult { node, builder, .. } = try_parse_str_with(
-            "{ module db : { x : Num } }",
-            module_parser(),
-            &mut interner,
-        );
-
-        node.query()
-            .project_slice(|body| body.0)
-            .assert_len(1)
-            .nth(0)
-            .cast::<node::ModuleBind>()
-            .then(|bind| {
-                (
-                    bind.project(|b| b.vis)
-                        .inspect(|vis| assert_eq!(vis, &node::Vis::Public)),
-                    bind.project(|b| b.name).assert_name("db", &interner),
-                    bind.project_opt_as::<node::ConcreteModuleType, _>(|b| b.ty)
-                        .project_slice(|spec| spec.0)
-                        .assert_len(1)
-                        .nth(0)
-                        .cast::<node::ValueSpec>()
-                        .project(|s| s.name)
-                        .assert_name("x", &interner),
-                    bind.project_opt(|b| b.value).assert_none(),
-                )
-            })
-            .run(&builder);
-    }
-
-    #[test]
     fn private_bind() {
         let mut interner = StrInterner::default();
 
@@ -2401,7 +2192,7 @@ mod tests {
             .assert_len(1)
             .nth(0)
             .cast::<node::ModuleBind>()
-            .project_opt_as::<node::ModuleMergeExpr, _>(|bind| bind.value)
+            .project_as::<node::ModuleMergeExpr, _>(|bind| bind.value)
             .then(|merge| {
                 (
                     merge.inspect(|m| assert_eq!(m.op, node::ModuleOp::With)),
@@ -2439,7 +2230,7 @@ mod tests {
             .assert_len(1)
             .nth(0)
             .cast::<node::ModuleBind>()
-            .project_opt_as::<node::ModuleMergeExpr, _>(|bind| bind.value)
+            .project_as::<node::ModuleMergeExpr, _>(|bind| bind.value)
             .then(|outer| {
                 (
                     outer.inspect(|m| assert_eq!(m.op, node::ModuleOp::Over)),
@@ -2489,7 +2280,7 @@ mod tests {
             .assert_len(1)
             .nth(0)
             .cast::<node::ModuleBind>()
-            .project_opt_as::<node::ModuleMergeExpr, _>(|bind| bind.value)
+            .project_as::<node::ModuleMergeExpr, _>(|bind| bind.value)
             .then(|outer| {
                 (
                     outer.inspect(|m| assert_eq!(m.op, node::ModuleOp::With)),

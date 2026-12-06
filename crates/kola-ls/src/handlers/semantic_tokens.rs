@@ -14,7 +14,6 @@ pub const LEGEND: &[ls::SemanticTokenType] = &[
     ls::SemanticTokenType::NAMESPACE,
     ls::SemanticTokenType::DECORATOR,
     ls::SemanticTokenType::FUNCTION,
-    ls::SemanticTokenType::INTERFACE,
     ls::SemanticTokenType::TYPE,
     ls::SemanticTokenType::TYPE_PARAMETER,
 ];
@@ -31,15 +30,13 @@ pub enum SemanticTokenKind {
     Namespace = 6,
     Decorator = 7,
     Function = 8,
-    Interface = 9,
-    Type = 10,
-    TypeParameter = 11,
+    Type = 9,
+    TypeParameter = 10,
 }
 
 impl SemanticTokenKind {
     pub fn from_token(token: SemanticToken) -> Option<Self> {
         match token {
-            SemanticToken::Symbol(Symbol::ModuleType) => Some(Self::Interface),
             SemanticToken::Symbol(Symbol::Module) => Some(Self::Namespace),
             SemanticToken::Symbol(Symbol::Kind)
             | SemanticToken::Symbol(Symbol::Effect)

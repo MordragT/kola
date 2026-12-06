@@ -9,9 +9,9 @@ use kola_tree::{
 };
 
 use crate::{
-    metadata::{NodeMap, ResolvedModuleType, ResolvedType, ResolvedValue},
+    metadata::{NodeMap, ResolvedType, ResolvedValue},
     refs::{MemberLookup, ModuleLookup, ReferenceJobs},
-    symbol::{ModuleTypeSym, TypeSym, ValueSym},
+    symbol::{TypeSym, ValueSym},
 };
 
 use super::{Inputs, ModuleState};
@@ -27,7 +27,6 @@ struct Scopes {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Bindings {
-    module_type: Option<ModuleTypeSym>,
     type_: Option<TypeSym>,
     value: Option<ValueSym>,
 }
@@ -103,72 +102,11 @@ impl<'a> BodyVisitor<'a> {
             let _ = self.visit_type_scheme(bind.ty_scheme, tree);
             self.bindings.type_ = None;
         }
-
-        for (_, (bind, _)) in tree.module_bind.iter().enumerate() {
-            if let Some(ty) = bind.ty {
-                let _ = self.visit_module_type(ty, tree);
-            }
-        }
-
-        for (index, (bind, _)) in tree.module_type_bind.iter().enumerate() {
-            let id: Id<node::ModuleTypeBind> = Id::new(index as u32);
-            let sym: ModuleTypeSym = *self.state.module.nodes.get_unchecked(id);
-
-            self.bindings.module_type = Some(sym);
-            let _ = self.visit_module_type(bind.ty, tree);
-            self.bindings.module_type = None;
-        }
     }
 }
 
 impl<'a> Visitor<Loc> for BodyVisitor<'a> {
     type BreakValue = !;
-
-    fn visit_qualified_module_type(
-        &mut self,
-        id: Id<node::QualifiedModuleType>,
-        tree: &Tree,
-    ) -> ControlFlow<Self::BreakValue> {
-        let node::QualifiedModuleType { path, ty } = *tree.get(id);
-
-        let name = *ty.get(tree);
-        let loc = self.span(id);
-
-        if let Some(path) = path {
-            // Module Type defined in another module - Just visit the module path if it exists
-            self.visit_module_path(path, tree)?;
-
-            self.references.insert_member(MemberLookup::ModuleType {
-                id,
-                source: self.input.sym,
-                path,
-                name,
-                loc,
-            });
-        } else if let Some(binding) = self.state.module.members.get_module_type(name) {
-            // Found a module type binding in the current module scope
-            // which was defined before this reference to it (no forward reference)
-
-            self.insert_symbol(id, ResolvedModuleType(binding.sym));
-
-            // Qualified Module Types can occur in both module type binds and module type annotations.
-            // Only in the former case we need to add a dependency.
-            if let Some(current_sym) = self.bindings.module_type {
-                // Add dependency from the current type bind to this type
-                self.state
-                    .module_type_graph
-                    .add_dependency(current_sym, binding.sym);
-            }
-        } else {
-            // Every top-level name is collected before bodies are visited, so
-            // this can no longer be a forward reference.
-            self.state.report.add_diagnostic(
-                Diagnostic::error(loc, "Module type not found")
-                    .with_help("Check that the module type is defined in this module."),
-            );
-        }
-        ControlFlow::Continue(())
-    }
 
     fn visit_module_path(
         &mut self,

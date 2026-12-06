@@ -110,7 +110,7 @@ fn unresolved_unqualified_value_reports_during_discovery() {
 }
 
 #[test]
-fn abstract_value_and_module_are_obligations() {
+fn abstract_value_in_submodule_is_an_obligation() {
     let (db, mut interner) = resolve_source(
         "{
             module inner = {

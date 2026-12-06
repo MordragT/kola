@@ -125,10 +125,6 @@ impl<'a, N> Typer<'a, N> {
                     "Assumption has no checked value contract",
                 )),
             },
-            Some(Target::Projection { .. }) => ControlFlow::Break(Diagnostic::error(
-                span,
-                "Typing signature projections is not yet supported",
-            )),
             _ => ControlFlow::Break(Diagnostic::error(
                 span,
                 "Missing prepared type-checking read",

@@ -251,9 +251,7 @@ impl Composer<'_> {
                 })?;
 
                 let parent_module = &self.modules[current];
-                if parent_module.members.outstanding_values().next().is_some()
-                    || parent_module.members.outstanding_modules().next().is_some()
-                {
+                if parent_module.members.outstanding_values().next().is_some() {
                     return Err(Diagnostic::error(loc, "Parent module is incomplete")
                         .with_help("A `super` path requires a complete lexical parent."));
                 }
@@ -428,20 +426,11 @@ fn compose_with(
                     &rhs.public.definitions.modules,
                     loc,
                 )?,
-                module_types: merge_with(
-                    &lhs.public.definitions.module_types,
-                    &rhs.public.definitions.module_types,
-                    loc,
-                )?,
             },
             obligations: ModuleObligations {
                 values: merge_obligations(
                     &lhs.public.obligations.values,
                     &rhs.public.obligations.values,
-                ),
-                modules: merge_obligations(
-                    &lhs.public.obligations.modules,
-                    &rhs.public.obligations.modules,
                 ),
             },
         },
@@ -462,19 +451,11 @@ fn compose_over(lhs: &ModuleMembers, rhs: &ModuleMembers) -> ModuleMembers {
                     &lhs.public.definitions.modules,
                     &rhs.public.definitions.modules,
                 ),
-                module_types: merge_over(
-                    &lhs.public.definitions.module_types,
-                    &rhs.public.definitions.module_types,
-                ),
             },
             obligations: ModuleObligations {
                 values: merge_obligations(
                     &lhs.public.obligations.values,
                     &rhs.public.obligations.values,
-                ),
-                modules: merge_obligations(
-                    &lhs.public.obligations.modules,
-                    &rhs.public.obligations.modules,
                 ),
             },
         },
@@ -487,7 +468,7 @@ fn compose_using(
     rhs: &ModuleMembers,
     loc: Loc,
 ) -> Result<ModuleMembers, Diagnostic> {
-    if rhs.outstanding_values().next().is_some() || rhs.outstanding_modules().next().is_some() {
+    if rhs.outstanding_values().next().is_some() {
         return Err(
             Diagnostic::error(loc, "Module provider is incomplete").with_help(
                 "A `using` provider must be complete; compose the provider before using it.",
@@ -501,12 +482,6 @@ fn compose_using(
         &mut members.public.definitions.values,
         &lhs.public.obligations.values,
         &rhs.public.definitions.values,
-    );
-
-    supply(
-        &mut members.public.definitions.modules,
-        &lhs.public.obligations.modules,
-        &rhs.public.definitions.modules,
     );
 
     Ok(members)

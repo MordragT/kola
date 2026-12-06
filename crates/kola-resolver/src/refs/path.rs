@@ -94,9 +94,7 @@ pub fn resolve_path(
                 .ok_or(PathError::MissingParent)?;
 
             let parent = &modules[current];
-            if parent.members.outstanding_values().next().is_some()
-                || parent.members.outstanding_modules().next().is_some()
-            {
+            if parent.members.outstanding_values().next().is_some() {
                 return Err(PathError::IncompleteParent);
             }
 

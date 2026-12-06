@@ -277,7 +277,6 @@ macro_rules! define_tree_and_relations {
 }
 
 define_tree_and_relations! {
-    ModuleTypeName,
     ModuleName,
     KindName,
     TypeName,
@@ -343,7 +342,6 @@ define_tree_and_relations! {
     ValueBind,
     TypeBind,
     ModuleBind,
-    ModuleTypeBind,
     Bind,
     ModuleError,
     ModuleBody,
@@ -352,13 +350,6 @@ define_tree_and_relations! {
     ModuleImport,
     ModuleMergeExpr,
     ModuleExpr,
-    SpecError,
-    ValueSpec,
-    ModuleSpec,
-    Spec,
-    ConcreteModuleType,
-    QualifiedModuleType,
-    ModuleType,
 }
 
 impl<M: Clone + 'static> Tree<M> {

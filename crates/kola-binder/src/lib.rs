@@ -14,7 +14,7 @@ pub use bindings::*;
 use kola_interner::StrInterner;
 use kola_span::{Loc, Report, SourceId};
 use kola_tree::{
-    node::{ModuleBind, ModuleExpr, ModuleName, ModulePath},
+    node::{ModuleBind, ModuleExpr, ModuleName, ModulePath, ValueName},
     prelude::*,
 };
 use std::collections::BTreeMap;
@@ -99,6 +99,7 @@ impl<'a> Binder<'a> {
         if report.is_empty() {
             Ok(BoundProgram {
                 super_name: self.names.lookup("super").map(ModuleName::new),
+                main_name: self.names.lookup("main").map(ValueName::new),
                 trees: self.trees,
                 modules,
             })
@@ -112,11 +113,17 @@ impl<'a> Binder<'a> {
 #[derive(Debug)]
 pub struct BoundProgram {
     super_name: Option<ModuleName>,
+    main_name: Option<ValueName>,
     trees: TreeMap,
     modules: BTreeMap<TreeId, ModuleBindings>,
 }
 
 impl BoundProgram {
+    /// The entry-point name, if it occurs in the source interner.
+    pub fn main_name(&self) -> Option<ValueName> {
+        self.main_name
+    }
+
     /// The literal tree of a loaded file's top-level binds. `None` if the file was
     /// not loaded.
     pub fn root(&self, file: SourceId) -> Option<TreeId> {
@@ -224,10 +231,9 @@ impl BoundProgram {
         }
     }
 
-    /// The expression written as a module declaration's value. `None` means the
-    /// declaration is a requirement.
-    pub fn module_value(&self, decl: SourceSite<ModuleBind>) -> Option<SourceSite<ModuleExpr>> {
-        self.node(decl).value.map(|id| decl.tree.site(id))
+    /// The expression written as a module declaration's value.
+    pub fn module_value(&self, decl: SourceSite<ModuleBind>) -> SourceSite<ModuleExpr> {
+        decl.tree.site(self.node(decl).value)
     }
 
     /// The occurrences listed for a declaration. `None` if the declaration has no

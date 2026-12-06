@@ -1,6 +1,6 @@
 use kola_span::{Diagnostic, Loc};
 use kola_tree::{
-    node::{self, ModuleName, ModuleTypeName, NamespaceKind, TypeName, ValueName},
+    node::{self, ModuleName, NamespaceKind, TypeName, ValueName},
     prelude::*,
 };
 
@@ -10,7 +10,7 @@ use crate::{
     metadata::NodeMap,
     module::ModuleData,
     surface::{Definition, Obligation},
-    symbol::{ModuleGraph, ModuleSym, ModuleTypeSym, TypeSym, ValueSym},
+    symbol::{ModuleGraph, ModuleSym, TypeSym, ValueSym},
 };
 
 use super::{Inputs, ModuleState};
@@ -138,26 +138,6 @@ impl<'a> Collector<'a> {
             })
     }
 
-    fn existing_module_type(&self, name: ModuleTypeName) -> Option<(NamespaceKind, Loc)> {
-        self.state
-            .module
-            .members
-            .public
-            .definitions
-            .module_types
-            .definition(name)
-            .map(|definition| (NamespaceKind::ModuleType, self.span(definition.site.1)))
-            .or_else(|| {
-                self.state
-                    .module
-                    .members
-                    .private
-                    .module_types
-                    .definition(name)
-                    .map(|definition| (NamespaceKind::ModuleType, self.span(definition.site.1)))
-            })
-    }
-
     fn insert_symbol<T: 'static, S: 'static>(&mut self, id: Id<T>, sym: S)
     where
         NodeMap: PartialRelationSet<T, S>,
@@ -195,22 +175,6 @@ impl<'a> Collector<'a> {
                 .modules
                 .define(name, definition),
         }
-    }
-
-    pub fn insert_module_type(
-        &mut self,
-        id: Id<node::ModuleTypeBind>,
-        loc: Loc,
-        name: ModuleTypeName,
-        sym: ModuleTypeSym,
-    ) -> bool {
-        if let Some(existing) = self.existing_module_type(name) {
-            self.name_collision(NamespaceKind::ModuleType, loc, existing);
-            return false;
-        }
-
-        self.insert_symbol(id, sym);
-        true
     }
 
     pub fn insert_module(
@@ -278,11 +242,6 @@ impl<'a> Collector<'a> {
         for (index, (bind, _)) in tree.module_bind.iter().enumerate() {
             let id: Id<node::ModuleBind> = Id::new(index as u32);
             self.collect_module(id, bind, tree);
-        }
-
-        for (index, (bind, _)) in tree.module_type_bind.iter().enumerate() {
-            let id: Id<node::ModuleTypeBind> = Id::new(index as u32);
-            self.collect_module_type(id, bind, tree);
         }
     }
 
@@ -381,47 +340,6 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn collect_module_type(
-        &mut self,
-        id: Id<node::ModuleTypeBind>,
-        bind: &node::ModuleTypeBind,
-        tree: &Tree,
-    ) {
-        let name = *tree.get(bind.name);
-        let vis = *tree.get(bind.vis);
-        let loc = self.span(id);
-
-        let sym = ModuleTypeSym::new();
-        self.insert_symbol(id, sym);
-        self.state.module_type_graph.add_node(sym, id);
-
-        if self.insert_module_type(id, loc, name, sym) {
-            let definition = Definition {
-                sym,
-                origin: sym,
-                site: (self.input.sym, id),
-            };
-
-            match vis {
-                node::Vis::Public => self
-                    .state
-                    .module
-                    .members
-                    .public
-                    .definitions
-                    .module_types
-                    .define(name, definition),
-                node::Vis::Private => self
-                    .state
-                    .module
-                    .members
-                    .private
-                    .module_types
-                    .define(name, definition),
-            }
-        }
-    }
-
     fn collect_module(&mut self, id: Id<node::ModuleBind>, bind: &node::ModuleBind, tree: &Tree) {
         let name = *tree.get(bind.name);
         let vis = *tree.get(bind.vis);
@@ -435,30 +353,7 @@ impl<'a> Collector<'a> {
             return;
         }
 
-        let Some(value) = bind.value else {
-            if let Some(ty) = bind.ty
-                && vis == node::Vis::Public
-            {
-                self.state
-                    .module
-                    .members
-                    .public
-                    .obligations
-                    .modules
-                    .obligate(
-                        name,
-                        Obligation {
-                            sym: ModuleSym::new(),
-                            loc,
-                            site: (self.input.sym, id),
-                            declared: ty,
-                        },
-                    );
-            }
-            return;
-        };
-
-        match *tree.get(value) {
+        match *tree.get(bind.value) {
             node::ModuleExpr::Import(import_id) => {
                 let target = import_id.get(tree).0;
                 let sym = self.input.index.files[&target];

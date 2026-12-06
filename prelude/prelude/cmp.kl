@@ -1,13 +1,11 @@
 {
     type Ordering = < Less, Equal, Greater >,
 
-    module type Ord = {
-        compare : forall a . a -> a -> Ordering,
-    },
-
-    # An open module: `ord` is an abstract submodule until a provider is supplied.
+    # The contained module stays open until a provider supplies compare.
     module max = {
-        module ord : Ord,
+        module ord = {
+            compare : Num -> Num -> super::super::Ordering,
+        },
         max = fn x => fn y =>
             let ordering = (ord::compare x y) in
                 case ordering
@@ -17,14 +15,12 @@
     },
 
     module num_ord = {
-        compare = fn x => fn y =>
+        compare : Num -> Num -> super::Ordering = fn x => fn y =>
             if x < y then (Less ())
             else if x > y then (Greater ())
             else (Equal ()),
     },
 
-    # `using` matches by key in each namespace, so the provider must expose the
-    # required name `ord` in the module namespace; `num_ord` alone is a module
-    # named `num_ord` and would supply nothing.
+    # Deep using fills compare under the shared ord key.
     module num_max = max using { module ord = num_ord },
 }

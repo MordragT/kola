@@ -1,25 +1,27 @@
 //! Interpret the binder's recorded occurrences under a particular receiver.
 //!
-//! Opening is a pure query over the bound program and the finished receivers. It
-//! never builds a receiver. Besides the targets of each read, it reports which
-//! members of which receivers a qualified read selected, so the caller can schedule
-//! them without this module knowing about the checker.
+//! Opening reads the bound program and the finished receivers. It returns the
+//! target of each occurrence and the checking work discovered along qualified paths.
+//! A relative path through contained children can end at an assumed value.
+//! An anchored path requires a winner and records a demand so checking can
+//! verify that the winner and retained contracts reach no outstanding values.
 
 use crate::{
-    LinkError, Linker, Origin, Receiver,
+    LinkError, Linker, ModuleMember, Origin, Receiver,
     receiver::{At, Demand, Root},
 };
 use kola_binder::{
-    BoundModuleType, BoundProgram, BoundType, BoundValue, DeclarationSite, ModuleBindings,
-    ModuleHead, PathSegment, ReferenceId, SourceSite, TreeSite,
+    BoundProgram, BoundType, BoundValue, DeclarationSite, ModuleBindings, ModuleHead, PathSegment,
+    ReferenceId, SourceSite, TreeSite,
 };
 use kola_tree::{node::*, prelude::*};
 
-/// An abstract declaration keeps its annotation as a contract. A concrete
-/// declaration's annotation accompanies its own implementation.
+/// A written part of a declaration with its own reference list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Part {
+    /// The body of a value, type, or module definition.
     Implementation,
+    /// A value contract or a concrete value's written type annotation.
     Annotation,
 }
 
@@ -36,11 +38,7 @@ impl DeclarationParts for BoundProgram {
                 let decl = self.node(site.tree.site(id));
                 (decl.value.is_some(), decl.ty_scheme.is_some())
             }
-            Bind::Module(id) => {
-                let decl = self.node(site.tree.site(id));
-                (decl.value.is_some(), decl.ty.is_some())
-            }
-            Bind::Type(_) | Bind::ModuleType(_) => (true, false),
+            Bind::Type(_) | Bind::Module(_) => (true, false),
             Bind::Error(_) => unreachable!("a bound declaration header identifies valid syntax"),
         };
 
@@ -50,7 +48,7 @@ impl DeclarationParts for BoundProgram {
     }
 }
 
-/// A winner and the receiver supplying its public dependencies.
+/// A provision or retained contract paired with the receiver for its public reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Definition {
     pub origin: Origin,
@@ -62,29 +60,58 @@ pub struct Definition {
 pub enum Target {
     Definition(Definition),
     Module(Receiver),
-    Assumption {
-        receiver: Receiver,
-        key: AnyName,
-    },
-    /// The typer checks the remaining fields against the outstanding module's contracts.
-    Projection {
-        receiver: Receiver,
-        head: ModuleName,
-        remaining: Vec<AnyName>,
-    },
+    Assumption { receiver: Receiver, key: AnyName },
 }
 
 /// The result of opening one part of a declaration in a receiver.
 pub(super) struct Opened {
     /// The target of every listed occurrence, in the binder's order.
     pub reads: Vec<(ReferenceId, Target)>,
-    /// Concrete member selections with the occurrence that introduced each demand.
+    pub selections: Selections,
+}
+
+/// Whether selection can still use the incoming receiver's contained children.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Relative,
+    Anchored,
+}
+
+impl Access {
+    /// A contained child preserves the current access. An alias or import anchors it.
+    fn then(self, member: ModuleMember) -> Self {
+        match member {
+            ModuleMember::Contained(_) => self,
+            ModuleMember::Anchored(_) => Self::Anchored,
+        }
+    }
+}
+
+/// Relative reads schedule checks. Anchored selections also require closure.
+#[derive(Default)]
+pub(super) struct Selections {
+    /// Relative member reads, including outstanding slots with contracts to check.
+    pub members: Vec<Root>,
+    /// Anchored selections that must also be checked for transitive closure.
     pub demands: Vec<Demand>,
 }
 
+impl Selections {
+    /// Record the selection in the appropriate list for checking.
+    fn record(&mut self, receiver: Receiver, key: impl Into<AnyName>, access: Access, at: At) {
+        let root = Root::new(receiver, key);
+        match access {
+            Access::Relative => self.members.push(root),
+            Access::Anchored => self.demands.push(Demand { root, at }),
+        }
+    }
+}
+
 impl Linker {
-    /// Resolve just the bookmarks owned by this declaration part. The original
-    /// IDs remain available for source locations and downstream occurrence lookup.
+    /// Resolve the recorded references of one declaration part in a receiver.
+    ///
+    /// Each pair includes the original occurrence ID. Use [`Linker::resolve`]
+    /// to validate transitive selection demands for the whole program.
     pub fn open(
         &self,
         site: DeclarationSite,
@@ -119,15 +146,15 @@ impl Linker {
             Part::Annotation => &lists.annotation,
         };
 
-        let mut demands = Vec::new();
+        let mut selections = Selections::default();
         let reads = references
             .iter()
             .map(|&id| {
-                let target = self.read(bindings, site, receiver, id, &mut demands)?;
+                let target = self.read(bindings, site, receiver, id, &mut selections)?;
                 Ok((id, target))
             })
             .collect::<Result<Vec<_>, LinkError>>()?;
-        Ok(Opened { reads, demands })
+        Ok(Opened { reads, selections })
     }
 
     /// Look up an internal public read. Outstanding slots supply abstract assumptions.
@@ -153,7 +180,7 @@ impl Linker {
         site: DeclarationSite,
         receiver: Receiver,
         id: ReferenceId,
-        demands: &mut Vec<Demand>,
+        selections: &mut Selections,
     ) -> Result<Target, LinkError> {
         let occurrence = site.tree.site(id);
         match id {
@@ -166,7 +193,7 @@ impl Linker {
                         site.tree.site(s.path),
                         AnyName::Value(s.name),
                         occurrence,
-                        demands,
+                        selections,
                     ),
                     BoundValue::Local(_) | BoundValue::Builtin(_) => {
                         unreachable!("lexical value in module reference list")
@@ -181,30 +208,13 @@ impl Linker {
                     site.tree.site(s.path),
                     AnyName::Type(s.name),
                     occurrence,
-                    demands,
+                    selections,
                 ),
                 BoundType::Local(_) | BoundType::Builtin(_) => {
                     unreachable!("lexical type in module reference list")
                 }
             },
-            ReferenceId::ModuleType(id) => match *bindings
-                .module_type_reference(id)
-                .expect("recorded module type")
-            {
-                BoundModuleType::Public(name) => self.lookup(receiver, AnyName::ModuleType(name)),
-                BoundModuleType::Private(decl) => Ok(Self::private(decl, receiver)),
-                BoundModuleType::Qualified(s) => self.select(
-                    receiver,
-                    site.tree.site(s.path),
-                    AnyName::ModuleType(s.name),
-                    occurrence,
-                    demands,
-                ),
-            },
-            ReferenceId::Operand(id) => self
-                .receivers
-                .prepared_receiver(site.tree.site(id))
-                .map(Target::Module),
+            ReferenceId::Operand(id) => self.receiver_of(site.tree.site(id)).map(Target::Module),
         }
     }
 
@@ -219,87 +229,59 @@ impl Linker {
         })
     }
 
-    /// Open a qualified read. Only the head can use the enclosing receiver's private
-    /// bindings or public assumptions. Subsequent names select through concrete surfaces.
-    /// Each concrete selection carries the same site in its demand or diagnostic.
+    /// Resolve a qualified path and record the checking work for its selected members.
+    /// A lexical head, alias, import, or parent step anchors the remaining path.
     fn select(
         &self,
         incoming: Receiver,
         path: SourceSite<ModulePath>,
         key: AnyName,
         occurrence: TreeSite<ReferenceId>,
-        demands: &mut Vec<Demand>,
+        selections: &mut Selections,
     ) -> Result<Target, LinkError> {
         let bound = &self.bound;
-        let mut receiver = match bound.path_head(path) {
-            // An internal read of Self is legal even when the incoming receiver is open.
-            ModuleHead::Public(name) => match self
-                .lookup(incoming, name.into())
-                .map_err(|error| error.at_selection(At::Segment { path, index: 0 }))?
-            {
-                Target::Definition(def) => self.receivers.module_target(bound, def.origin)?,
-                Target::Assumption { .. } => {
-                    // Signature conformance is checked later in this receiver.
-                    let mut remaining = Vec::new();
-                    for segment in bound.path_suffix(path) {
-                        match segment {
-                            PathSegment::Member(step) => remaining.push(AnyName::Module(step)),
-                            PathSegment::Parent => {
-                                return Err(LinkError::ParentOfAssumption {
-                                    receiver: incoming,
-                                    head: name,
-                                });
-                            }
-                        }
-                    }
-                    remaining.push(key);
-                    return Ok(Target::Projection {
-                        receiver: incoming,
-                        head: name,
-                        remaining,
-                    });
-                }
-                _ => unreachable!("internal lookup returns a definition or an assumption"),
-            },
-            ModuleHead::Private(decl) | ModuleHead::Lexical(decl) => {
-                self.receivers.declared_receiver(bound, decl)?
+        let head = match bound.path_head(path) {
+            ModuleHead::Public(name) => self
+                .module_member(incoming, name)
+                .map_err(|error| error.at_selection(At::Segment { path, index: 0 }))?,
+            ModuleHead::Private(decl) => self.receivers.declared_module(bound, decl)?,
+            ModuleHead::Lexical(decl) => {
+                let module = self.receivers.declared_module(bound, decl)?;
+                ModuleMember::Anchored(module.receiver())
             }
-            ModuleHead::Super(parent) => Receiver::Literal(parent),
+            ModuleHead::Super(parent) => ModuleMember::Anchored(Receiver::Literal(parent)),
         };
+        let mut receiver = head.receiver();
+        let mut access = Access::Relative.then(head);
 
         for (index, segment) in (1..).zip(bound.path_suffix(path)) {
             receiver = match segment {
-                PathSegment::Parent => receiver.parent(bound)?,
+                PathSegment::Parent => {
+                    access = Access::Anchored;
+                    receiver.parent(bound)?
+                }
                 PathSegment::Member(name) => {
                     let at = At::Segment { path, index };
-                    let next = self
-                        .receivers
-                        .member_receiver(bound, receiver, name)
+                    let module = self
+                        .module_member(receiver, name)
                         .map_err(|error| error.at_selection(at))?;
-                    demands.push(Demand {
-                        root: Root::new(receiver, name),
-                        at,
-                    });
-                    next
+                    selections.record(receiver, name, access, at);
+                    access = access.then(module);
+                    module.receiver()
                 }
             };
         }
 
         let at = At::Terminal(occurrence);
-        match self
+        let target = self
             .lookup(receiver, key)
-            .map_err(|error| error.at_selection(at))?
+            .map_err(|error| error.at_selection(at))?;
+        if let Target::Assumption { receiver, key } = target
+            && access == Access::Anchored
         {
-            Target::Assumption { receiver, key } => {
-                Err(LinkError::SelectsOutstanding { at, receiver, key })
-            }
-            target => {
-                demands.push(Demand {
-                    root: Root::new(receiver, key),
-                    at,
-                });
-                Ok(target)
-            }
+            return Err(LinkError::SelectsOutstanding { at, receiver, key });
         }
+        selections.record(receiver, key, access, at);
+        Ok(target)
     }
 }

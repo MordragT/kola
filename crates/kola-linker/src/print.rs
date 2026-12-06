@@ -53,7 +53,6 @@ impl<'a> LinkDecorator<'a> {
                             Bind::Value(id) => ("value", id.id()),
                             Bind::Type(id) => ("type", id.id()),
                             Bind::Module(id) => ("module", id.id()),
-                            Bind::ModuleType(id) => ("module type", id.id()),
                             Bind::Error(id) => ("error", id.id()),
                         };
                         format!("{kind} {id} at {} {}", site.tree.file, site.tree.module)
@@ -63,6 +62,9 @@ impl<'a> LinkDecorator<'a> {
                         self.name(key),
                         receiver_label(provider)
                     ),
+                    Origin::MergedModule(child) => {
+                        format!("merged module {}", receiver_label(child))
+                    }
                 };
                 format!("{origin} in {}", receiver_label(definition.receiver))
             }
@@ -72,17 +74,6 @@ impl<'a> LinkDecorator<'a> {
                 self.name(*key),
                 receiver_label(*receiver)
             ),
-            Target::Projection {
-                receiver,
-                head,
-                remaining,
-            } => {
-                let path = std::iter::once(self.name((*head).into()))
-                    .chain(remaining.iter().map(|&name| self.name(name)))
-                    .collect::<Vec<_>>()
-                    .join("::");
-                format!("projection {path} in {}", receiver_label(*receiver))
-            }
         }
     }
 }
@@ -92,7 +83,6 @@ impl<'a> Decorator<'a> for LinkDecorator<'_> {
         let reference = match id {
             AnyId::QualifiedExpr(id) => ReferenceId::Value(id),
             AnyId::QualifiedType(id) => ReferenceId::Type(id),
-            AnyId::QualifiedModuleType(id) => ReferenceId::ModuleType(id),
             AnyId::ModuleExpr(id) => ReferenceId::Operand(id),
             _ => return notation,
         };
@@ -110,7 +100,7 @@ impl<'a> Decorator<'a> for LinkDecorator<'_> {
     }
 }
 
-/// Identify a literal or composition without relying on aliases for its name.
+/// Label a receiver by its construction site and, for a generated child, its ID.
 fn receiver_label(receiver: Receiver) -> String {
     match receiver {
         Receiver::Literal(tree) => format!("{} {}", tree.file, tree.module),
@@ -119,6 +109,12 @@ fn receiver_label(receiver: Receiver) -> String {
             site.tree.file,
             site.tree.module,
             site.node.id()
+        ),
+        Receiver::Nested { merge, id } => format!(
+            "{} {} composition {} child {id}",
+            merge.tree.file,
+            merge.tree.module,
+            merge.node.id(),
         ),
     }
 }

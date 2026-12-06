@@ -94,20 +94,6 @@ pub const trait KolaCombinator<'t, T: Debug + 'static>:
     {
         self.map(node::Bind::from).to_node()
     }
-
-    fn to_spec(self) -> impl const Combinator<ParseInput<'t>, Id<node::Spec>>
-    where
-        node::Spec: From<T>,
-    {
-        self.map(node::Spec::from).to_node()
-    }
-
-    fn to_module_type(self) -> impl const Combinator<ParseInput<'t>, Id<node::ModuleType>>
-    where
-        node::ModuleType: From<T>,
-    {
-        self.map(node::ModuleType::from).to_node()
-    }
 }
 
 const impl<'t, T, P> KolaCombinator<'t, T> for P

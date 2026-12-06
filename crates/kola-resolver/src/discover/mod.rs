@@ -1,7 +1,7 @@
 use kola_interner::StrInterner;
 use kola_span::{Loc, Report, SourceId};
 use kola_tree::{
-    node::{ModuleTypeBind, TypeBind, ValueBind},
+    node::{TypeBind, ValueBind},
     prelude::*,
 };
 
@@ -14,7 +14,7 @@ use crate::{
     module::{ModuleData, ModuleTable},
     order::{NamespaceGraph, NamespaceGraphs},
     refs::ReferenceJobs,
-    symbol::{ModuleGraph, ModuleSym, ModuleTypeSym, TypeSym, ValueSym},
+    symbol::{ModuleGraph, ModuleSym, TypeSym, ValueSym},
 };
 
 use bodies::BodyVisitor;
@@ -56,7 +56,6 @@ pub(super) struct ModuleState {
     pub aliases: Vec<AliasJob>,
     pub value_graph: NamespaceGraph<ValueSym, ValueBind>,
     pub type_graph: NamespaceGraph<TypeSym, TypeBind>,
-    pub module_type_graph: NamespaceGraph<ModuleTypeSym, ModuleTypeBind>,
     pub report: Report,
 }
 
@@ -69,7 +68,6 @@ impl ModuleState {
             aliases: Vec::new(),
             value_graph: NamespaceGraph::new(),
             type_graph: NamespaceGraph::new(),
-            module_type_graph: NamespaceGraph::new(),
             report: Report::new(),
         }
     }
@@ -85,7 +83,6 @@ pub fn discover(
     entry_points: &mut Vec<ValueSym>,
     value_graphs: &mut NamespaceGraphs<ValueSym, ValueBind>,
     type_graphs: &mut NamespaceGraphs<TypeSym, TypeBind>,
-    module_type_graphs: &mut NamespaceGraphs<ModuleTypeSym, ModuleTypeBind>,
     module_graph: &mut ModuleGraph,
     references: &mut ReferenceJobs,
 ) -> DiscoverOutput {
@@ -122,14 +119,12 @@ pub fn discover(
         aliases,
         value_graph,
         type_graph,
-        module_type_graph,
         report,
         ..
     } = state;
 
     value_graphs.insert(sym, value_graph);
     type_graphs.insert(sym, type_graph);
-    module_type_graphs.insert(sym, module_type_graph);
     modules.insert(sym, module);
 
     DiscoverOutput {

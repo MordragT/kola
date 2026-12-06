@@ -18,7 +18,7 @@ pub fn fixture(source: &str) -> (Linker, ExprSite, StrInterner) {
         .values()
         .next()
         .unwrap();
-    let expr = bound.module_value(entry.site(header.declaration)).unwrap();
+    let expr = bound.module_value(entry.site(header.declaration));
     (Linker::new(bound).unwrap(), expr, names)
 }
 
@@ -28,7 +28,7 @@ pub fn sibling(linker: &Linker, scope: ExprSite, name: ModuleName) -> ExprSite {
     let declaration = bindings.declarations.modules[&name].declaration;
     let tree = linker.bound().tree(scope.tree);
     ExprSite {
-        node: tree.get(declaration).value.unwrap(),
+        node: tree.get(declaration).value,
         ..scope
     }
 }

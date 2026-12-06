@@ -1,56 +1,39 @@
-//! Resolve module expressions to their receivers.
+//! Construct receiver identities and resolve module operands.
 //!
-//! A *receiver* identifies one resolved module: a literal (an inline body or a
-//! file's top-level binds) or a composition (`with`, `over`, `using`) named by the
-//! site of its operator. An alias denotes its target's receiver. Identity is
-//! nominal. Two independently written expressions are distinct receivers even when
-//! their public surfaces agree, which is also what decides whether two automatic
-//! forwarders from "the same" provider are the same origin.
+//! A [`Receiver`] identifies a literal, written composition, or generated child.
+//! Independently constructed receivers have distinct identities even when their
+//! public surfaces agree. Aliases reuse their target's receiver.
 //!
-//! # Phases
+//! A [`ModuleMember`] also records how selection reaches its target. In
+//! `module child = { n : Num }, module alias = child`, both members target the
+//! same receiver. A relative path through `child` stays relative and can use
+//! the promise for `n`. A path through `alias` anchors subsequent selection,
+//! so `alias::n` requires a concrete, closed member.
 //!
-//! Linking is split by a type boundary. [`ReceiversBuilder`] constructs the receiver of
-//! every module expression, mutating as it goes and reporting construction cycles
-//! through its memo. [`ReceiversBuilder::finish`] drops the construction state and returns
-//! [`Receivers`], which only answers lookups. Nothing in phase 2 can create a
-//! receiver, so the set of receivers is closed. Every worklist over
-//! `(origin, receiver)` pairs is therefore finite.
+//! # Construction and lookup
 //!
-//! # Operands are static
+//! [`ReceiversBuilder`] resolves operands from their lexical heads. An operand
+//! keeps its target when the containing declaration is inherited. The memo
+//! stores one [`ModuleMember`] per expression site and detects alias and operand
+//! cycles. A separate memo tracks ordered operand pairs for each written merge.
+//! An active pair is a cycle. A completed pair shares its receiver with later
+//! requests from other children of that merge.
 //!
-//! A module operand is resolved from its lexical head: a named module or `super`.
-//! It never reads the receiver being built, so `Public` and `Private` heads are
-//! rejected, and an operand can never observe an override from a later composition.
-//! This keeps construction independent of any body and is why operand targets are
-//! keyed by the path alone, with no receiver. Naming an open module as an operand
-//! is legal.
+//! An operand can name an open module. Construction records selections along
+//! operand paths for the checker, which has the dependency graph needed to
+//! verify closure. Providers are built before their forwarders, so a chain of
+//! value forwarders ends at a written declaration.
 //!
-//! Construction does not check completeness. Whether a selection may run depends
-//! on what the selected member reaches, and that needs the dependency graph, so it
-//! is decided when bodies are opened.
-//!
-//! # Selection demands
-//!
-//! Each concrete member step records its receiver, key, and written occurrence.
-//! A parent step only changes the receiver. A provider seeds ordinary surface
-//! checking. Checking a generated forwarder records a demand on its provider key.
-//!
-//! # Invariants and limits
-//!
-//! - Providers are built before the compositions that forward from them, so a
-//!   chain of forwarders always ends at a written declaration.
-//! - [`ReceiversBuilder::build_all`] builds every declared module value, so phase 2 treats a
-//!   missing expression as a bug rather than building it.
-//! - Construction recurses with the nesting depth of module expressions. Cycles are
-//!   reported through the memo, so recursion is bounded by the input. Source that
-//!   nests expressions very deeply, such as generated code, would need an explicit
-//!   worklist.
-//! - Construction stops at the first error.
+//! [`ReceiversBuilder::finish`] hands the prepared receivers and checking seeds
+//! to [`Receivers`]. Opening and checking use this fixed set of receivers.
 
-use crate::{LinkError, Origin, Surface, surface::Surfaces};
+use crate::{
+    LinkError, Member, Origin, Surface,
+    surface::{Decision, Surfaces},
+};
 use kola_binder::{
-    BoundModuleExpr, BoundProgram, ModuleHead, PathSegment, ReferenceId, SourceSite, TreeId,
-    TreeSite,
+    BoundModuleExpr, BoundProgram, DeclarationSite, ModuleHead, PathSegment, ReferenceId,
+    SourceSite, TreeId, TreeSite,
 };
 use kola_collections::{Begin, Memo};
 use kola_span::SourceId;
@@ -60,11 +43,19 @@ use std::collections::BTreeMap;
 /// A module expression addressed in its defining file and literal.
 pub type ExprSite = SourceSite<ModuleExpr>;
 
-/// A producing expression identifies its receiver. An alias returns its target receiver.
+/// The identity of a module within a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Receiver {
+    /// A written module body or a file root.
     Literal(TreeId),
+    /// A written composition, identified by its operator site.
     Composition(SourceSite<ModuleMergeExpr>),
+    /// A child identified by its written merge and ordered operand pair.
+    /// The allocated ID is local to this link and follows construction order.
+    Nested {
+        merge: SourceSite<ModuleMergeExpr>,
+        id: usize,
+    },
 }
 
 impl Receiver {
@@ -83,22 +74,43 @@ impl Receiver {
                 .parent(tree)
                 .map(Self::Literal)
                 .ok_or(LinkError::NoLexicalParent(self)),
-            Self::Composition(_) => Err(LinkError::NoLexicalParent(self)),
+            Self::Composition(_) | Self::Nested { .. } => Err(LinkError::NoLexicalParent(self)),
         }
     }
 }
 
-/// The expression written as the value of a module declaration.
-fn declared_expr(
-    bound: &BoundProgram,
-    decl: SourceSite<ModuleBind>,
-) -> Result<ExprSite, LinkError> {
-    bound
-        .module_value(decl)
-        .ok_or(LinkError::RequiredModuleOperand(decl.declaration()))
+/// A resolved module member's target and how selection reaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleMember {
+    /// A literal, written composition, or child produced by a deep merge.
+    Contained(Receiver),
+    /// An alias or import anchors subsequent selections at its target.
+    Anchored(Receiver),
 }
 
-/// A public member that must be checked in a receiver because something selected it.
+impl ModuleMember {
+    /// The receiver denoted by this member.
+    pub fn receiver(self) -> Receiver {
+        match self {
+            Self::Contained(receiver) | Self::Anchored(receiver) => receiver,
+        }
+    }
+
+    /// Whether a relative selection can stay relative through this member.
+    pub fn is_contained(self) -> bool {
+        matches!(self, Self::Contained(_))
+    }
+}
+
+/// Recover a written module winner's defining expression.
+fn written_expr(bound: &BoundProgram, site: DeclarationSite) -> ExprSite {
+    let Bind::Module(node) = site.node else {
+        unreachable!("a module winner is a module declaration");
+    };
+    bound.module_value(site.tree.site(node))
+}
+
+/// A public member addressed by its receiver and name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Root {
     pub receiver: Receiver,
@@ -121,8 +133,7 @@ pub(super) struct Demand {
     pub at: At,
 }
 
-/// Written selections retain their syntax addresses. A generated selection identifies
-/// the forwarder by its key and the consumer receiver where it is being checked.
+/// The written or implicit cause of a selection error or closure demand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum At {
     /// Index in the written module path, including its head at index zero.
@@ -130,9 +141,12 @@ pub enum At {
         path: SourceSite<ModulePath>,
         index: usize,
     },
-    /// Qualified value, type, or module type occurrence containing the final name.
+    /// Qualified value or type occurrence containing the final name.
     Terminal(TreeSite<ReferenceId>),
+    /// A generated forwarder, identified by its receiver and member key.
     Forwarder(Root),
+    /// The implicit demand on the entry file's public `main`.
+    Entry,
 }
 
 /// Work discovered during receiver construction.
@@ -142,18 +156,26 @@ pub(super) enum Seed {
     Source(TreeId),
     /// A receiver whose whole effective surface is a validation boundary.
     Surface(Receiver),
-    /// One member selected from a receiver.
+    /// A member selected along an operand path whose dependencies must be closed.
     Selection(Demand),
 }
 
-/// Constructs the receiver of every module expression.
-/// Module operands are static: their heads are lexical,
-/// so nothing here reads an assumption and no completeness is required.
+/// The operands of a merge at one written operator site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct MergeKey {
+    site: SourceSite<ModuleMergeExpr>,
+    left: Receiver,
+    right: Receiver,
+}
+
+/// Constructs module receivers and gathers seeds for checking them.
 pub(super) struct ReceiversBuilder<'a> {
     bound: &'a BoundProgram,
     surfaces: Surfaces,
-    memo: Memo<ExprSite, Receiver>,
+    expressions: Memo<ExprSite, ModuleMember>,
+    merges: Memo<MergeKey, Receiver>,
     seeds: Vec<Seed>,
+    next_child: usize,
 }
 
 impl<'a> ReceiversBuilder<'a> {
@@ -162,8 +184,10 @@ impl<'a> ReceiversBuilder<'a> {
         Self {
             bound,
             surfaces: Surfaces::literals(bound),
-            memo: Memo::new(),
+            expressions: Memo::new(),
+            merges: Memo::new(),
             seeds: Vec::new(),
+            next_child: 0,
         }
     }
 
@@ -185,13 +209,11 @@ impl<'a> ReceiversBuilder<'a> {
 
         for (tree, bindings) in bound.modules() {
             for header in bindings.declarations.modules.values() {
-                let Some(expr) = bound.module_value(tree.site(header.declaration)) else {
-                    continue;
-                };
-                let receiver = self.receiver_of(expr)?;
-                self.seeds.push(match bound.module_expr(expr) {
-                    BoundModuleExpr::Literal(literal) => Seed::Source(literal),
-                    _ => Seed::Surface(receiver),
+                let expr = bound.module_value(tree.site(header.declaration));
+                let module = self.resolve_expr(expr)?;
+                self.seeds.push(match module {
+                    ModuleMember::Contained(Receiver::Literal(literal)) => Seed::Source(literal),
+                    _ => Seed::Surface(module.receiver()),
                 });
             }
         }
@@ -202,62 +224,170 @@ impl<'a> ReceiversBuilder<'a> {
     pub(super) fn finish(self) -> Receivers {
         Receivers {
             surfaces: self.surfaces,
-            resolved: self.memo.into_results(),
+            resolved: self.expressions.into_results(),
             seeds: self.seeds,
         }
     }
 
     /// Resolve an expression once. A request for an expression whose own receiver
     /// is still being built reports the active path.
-    pub(super) fn receiver_of(&mut self, site: ExprSite) -> Result<Receiver, LinkError> {
+    fn resolve_expr(&mut self, site: ExprSite) -> Result<ModuleMember, LinkError> {
         match self
-            .memo
+            .expressions
             .begin(site)
             .map_err(|cycle| LinkError::ModuleCycle(cycle.into_path()))?
         {
-            Begin::Cached(receiver) => Ok(receiver),
+            Begin::Cached(module) => Ok(module),
             Begin::Compute => {
                 let result = self.build(site);
-                self.memo.finish(&site, &result);
+                self.expressions.finish(&site, &result);
                 result
             }
         }
     }
 
-    /// Build a literal's receiver, follow an alias, or compose two operands.
-    fn build(&mut self, site: ExprSite) -> Result<Receiver, LinkError> {
+    /// Build the expression's receiver and record how the expression reaches it.
+    fn build(&mut self, site: ExprSite) -> Result<ModuleMember, LinkError> {
         let bound = self.bound;
         match bound.module_expr(site) {
-            BoundModuleExpr::Literal(tree) => Ok(Receiver::Literal(tree)),
-            BoundModuleExpr::Import(file) => Receiver::of_file(bound, file),
-            BoundModuleExpr::Path(path) => self.operand(path),
+            BoundModuleExpr::Literal(tree) => Ok(ModuleMember::Contained(Receiver::Literal(tree))),
+            BoundModuleExpr::Import(file) => {
+                Receiver::of_file(bound, file).map(ModuleMember::Anchored)
+            }
+            BoundModuleExpr::Path(path) => self.operand(path).map(ModuleMember::Anchored),
             BoundModuleExpr::Merge {
                 site: merge,
                 op,
                 lhs,
                 rhs,
             } => {
-                let left = self.receiver_of(lhs)?;
-                let right = self.receiver_of(rhs)?;
-                let surface = self.compose(op, left, right)?;
+                let left = self.resolve_expr(lhs)?.receiver();
+                let right = self.resolve_expr(rhs)?.receiver();
+                let key = MergeKey {
+                    site: merge,
+                    left,
+                    right,
+                };
+                let receiver = self.merged(key, op, Some(Receiver::Composition(merge)))?;
                 if op == ModuleOp::Using {
                     self.seeds.push(Seed::Surface(right));
                 }
-                let receiver = Receiver::Composition(merge);
-                self.surfaces.insert(receiver, surface);
-                Ok(receiver)
+                Ok(ModuleMember::Contained(receiver))
             }
             BoundModuleExpr::Error => Err(LinkError::InvalidModuleExpression),
         }
     }
 
-    /// Combine two built operands. `using` introduces a forwarder for each matched outstanding key.
-    fn compose(&self, op: ModuleOp, left: Receiver, right: Receiver) -> Result<Surface, LinkError> {
-        let (lhs, rhs) = (&self.surfaces[left], &self.surfaces[right]);
-        match op {
-            ModuleOp::With => lhs.union(rhs, true),
-            ModuleOp::Over => lhs.union(rhs, false),
-            ModuleOp::Using => Ok(lhs.using(right, rhs)),
+    /// Compute each operand pair once. The first call at a site is for its written receiver.
+    fn merged(
+        &mut self,
+        key: MergeKey,
+        op: ModuleOp,
+        written: Option<Receiver>,
+    ) -> Result<Receiver, LinkError> {
+        match self
+            .merges
+            .begin(key)
+            .map_err(|cycle| LinkError::DeepMergeCycle {
+                merge: key.site,
+                path: Vec::new(),
+                pairs: cycle
+                    .path()
+                    .iter()
+                    .map(|key| (key.left, key.right))
+                    .collect(),
+            })? {
+            Begin::Cached(receiver) => Ok(receiver),
+            Begin::Compute => {
+                let result = self.compose(key, op).map(|surface| {
+                    let receiver = written.unwrap_or_else(|| {
+                        let id = self.next_child;
+                        self.next_child += 1;
+                        Receiver::Nested {
+                            merge: key.site,
+                            id,
+                        }
+                    });
+                    self.surfaces.insert(receiver, surface);
+                    receiver
+                });
+                self.merges.finish(&key, &result);
+                result
+            }
+        }
+    }
+
+    /// Apply each local choice, descending only for shared module winners.
+    fn compose(&mut self, merge: MergeKey, op: ModuleOp) -> Result<Surface, LinkError> {
+        // Own the plan so recursion can publish surfaces while we process it.
+        let plan: Vec<_> = self.surfaces[merge.left]
+            .composition(&self.surfaces[merge.right], op)
+            .collect();
+
+        let mut surface = Surface::default();
+        for (key, decision, obligations) in plan {
+            let winner = match decision {
+                Decision::Omit => continue,
+                Decision::Keep(winner) => winner,
+                Decision::Forward => Some(Origin::Forwarded {
+                    provider: merge.right,
+                    key,
+                }),
+                Decision::Conflict(left, right) => {
+                    return Err(LinkError::Conflict(key, left, right));
+                }
+                Decision::Descend { left, right } => {
+                    let AnyName::Module(name) = key else {
+                        unreachable!("only modules can be composed recursively");
+                    };
+                    let origin = self
+                        .merge_child(merge.site, op, left, right)
+                        .map_err(|error| error.within_merge(merge.site, name))?;
+                    Some(origin)
+                }
+            };
+            surface.insert(
+                key,
+                Member {
+                    winner,
+                    obligations,
+                },
+            );
+        }
+        Ok(surface)
+    }
+
+    /// Preserve the winning origin for a shared target, otherwise compose the two receivers.
+    fn merge_child(
+        &mut self,
+        site: SourceSite<ModuleMergeExpr>,
+        op: ModuleOp,
+        lhs: Origin,
+        rhs: Origin,
+    ) -> Result<Origin, LinkError> {
+        let lhs_module = self.module_target(lhs)?;
+        let rhs_module = self.module_target(rhs)?;
+        let left = lhs_module.receiver();
+        let right = rhs_module.receiver();
+        if left == right {
+            // Union preserves containment in either order. Using retains the consumer's choice.
+            return Ok(if op == ModuleOp::With && rhs_module.is_contained() {
+                rhs
+            } else {
+                lhs
+            });
+        }
+
+        self.merged(MergeKey { site, left, right }, op, None)
+            .map(Origin::MergedModule)
+    }
+
+    /// Resolve a written module on demand, or reuse a contained generated child.
+    fn module_target(&mut self, origin: Origin) -> Result<ModuleMember, LinkError> {
+        match origin {
+            Origin::Written(site) => self.resolve_expr(written_expr(self.bound, site)),
+            Origin::MergedModule(receiver) => Ok(ModuleMember::Contained(receiver)),
+            Origin::Forwarded { .. } => unreachable!("only value obligations are forwarded"),
         }
     }
 
@@ -278,8 +408,8 @@ impl<'a> ReceiversBuilder<'a> {
         let bound = self.bound;
         match bound.path_head(path) {
             ModuleHead::Lexical(decl) => {
-                let expr = declared_expr(bound, decl)?;
-                self.receiver_of(expr)
+                let expr = bound.module_value(decl);
+                self.resolve_expr(expr).map(ModuleMember::receiver)
             }
             ModuleHead::Super(parent) => Ok(Receiver::Literal(parent)),
             ModuleHead::Private(_) | ModuleHead::Public(_) => {
@@ -299,16 +429,15 @@ impl<'a> ReceiversBuilder<'a> {
         match segment {
             PathSegment::Parent => receiver.parent(self.bound),
             PathSegment::Member(name) => {
-                let decl = self
+                let origin = self
                     .surfaces
-                    .submodule_declaration(receiver, name)
+                    .winner(receiver, name.into())
                     .map_err(|error| error.at_selection(at))?;
-                let expr = declared_expr(self.bound, decl)?;
                 self.seeds.push(Seed::Selection(Demand {
                     root: Root::new(receiver, name),
                     at,
                 }));
-                self.receiver_of(expr)
+                self.module_target(origin).map(ModuleMember::receiver)
             }
         }
     }
@@ -317,8 +446,8 @@ impl<'a> ReceiversBuilder<'a> {
 /// The finished receivers. Everything here is a lookup.
 pub(super) struct Receivers {
     surfaces: Surfaces,
-    /// Receiver of every module expression built in phase 1.
-    resolved: BTreeMap<ExprSite, Receiver>,
+    /// Receiver and containment of every module expression built in phase 1.
+    resolved: BTreeMap<ExprSite, ModuleMember>,
     seeds: Vec<Seed>,
 }
 
@@ -337,41 +466,35 @@ impl Receivers {
         self.seeds.iter().copied()
     }
 
-    /// The receiver of an expression built in phase 1.
-    pub(super) fn prepared_receiver(&self, expr: ExprSite) -> Result<Receiver, LinkError> {
+    /// The result of resolving an expression in phase 1.
+    pub(super) fn prepared_module(&self, expr: ExprSite) -> Result<ModuleMember, LinkError> {
         self.resolved
             .get(&expr)
             .copied()
             .ok_or(LinkError::ReceiverNotPrepared(expr))
     }
 
-    /// The receiver denoted by a module declaration's written value.
-    pub(super) fn declared_receiver(
+    /// The resolved module denoted by a declaration's written value.
+    pub(super) fn declared_module(
         &self,
         bound: &BoundProgram,
         decl: SourceSite<ModuleBind>,
-    ) -> Result<Receiver, LinkError> {
-        self.prepared_receiver(declared_expr(bound, decl)?)
+    ) -> Result<ModuleMember, LinkError> {
+        self.prepared_module(bound.module_value(decl))
     }
 
-    /// The receiver of the module supplying a module winner, through any forwarders.
-    pub(super) fn module_target(
-        &self,
-        bound: &BoundProgram,
-        origin: Origin,
-    ) -> Result<Receiver, LinkError> {
-        let decl = self.surfaces.module_declaration(origin)?;
-        self.declared_receiver(bound, decl)
-    }
-
-    /// The receiver of the public submodule `name` of `receiver`.
-    pub(super) fn member_receiver(
+    /// The winning module member of a receiver, including how it reaches its target.
+    pub(super) fn module_member(
         &self,
         bound: &BoundProgram,
         receiver: Receiver,
         name: ModuleName,
-    ) -> Result<Receiver, LinkError> {
-        let decl = self.surfaces.submodule_declaration(receiver, name)?;
-        self.declared_receiver(bound, decl)
+    ) -> Result<ModuleMember, LinkError> {
+        let origin = self.surfaces.winner(receiver, name.into())?;
+        match origin {
+            Origin::Written(site) => self.prepared_module(written_expr(bound, site)),
+            Origin::MergedModule(receiver) => Ok(ModuleMember::Contained(receiver)),
+            Origin::Forwarded { .. } => unreachable!("only value obligations are forwarded"),
+        }
     }
 }

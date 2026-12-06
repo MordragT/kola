@@ -1,13 +1,12 @@
 use kola_span::Loc;
 use kola_tree::{
     node::{
-        AnyName, ModuleBind, ModuleName, ModuleType, ModuleTypeBind, ModuleTypeName, TypeBind,
-        TypeName, TypeScheme, ValueBind, ValueName, Vis,
+        AnyName, ModuleBind, ModuleName, TypeBind, TypeName, TypeScheme, ValueBind, ValueName, Vis,
     },
     prelude::Id,
 };
 
-use crate::symbol::{AnySym, ModuleSym, ModuleTypeSym, TypeSym, ValueSym};
+use crate::symbol::{AnySym, ModuleSym, TypeSym, ValueSym};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Binding<S> {
@@ -139,13 +138,11 @@ pub struct ModuleDefinitions {
     pub values: Definitions<ValueName, ValueSym, ValueBind>,
     pub types: Definitions<TypeName, TypeSym, TypeBind>,
     pub modules: Definitions<ModuleName, ModuleSym, ModuleBind>,
-    pub module_types: Definitions<ModuleTypeName, ModuleTypeSym, ModuleTypeBind>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleObligations {
     pub values: Obligations<ValueName, ValueSym, ValueBind, Id<TypeScheme>>,
-    pub modules: Obligations<ModuleName, ModuleSym, ModuleBind, Id<ModuleType>>,
 }
 
 impl ModuleScope {
@@ -210,25 +207,8 @@ impl ModuleMembers {
             })
     }
 
-    pub fn get_module_type(&self, name: ModuleTypeName) -> Option<Binding<ModuleTypeSym>> {
-        self.public
-            .definitions
-            .module_types
-            .definition(name)
-            .map(|definition| Binding::new(Vis::Public, definition.sym))
-            .or_else(|| {
-                self.private
-                    .module_types
-                    .definition(name)
-                    .map(|definition| Binding::new(Vis::Private, definition.sym))
-            })
-    }
-
     pub fn get(&self, name: impl Into<AnyName>) -> Option<Binding<AnySym>> {
         match name.into() {
-            AnyName::ModuleType(name) => self
-                .get_module_type(name)
-                .map(|binding| binding.map_sym(AnySym::ModuleType)),
             AnyName::Module(name) => self
                 .get_module(name)
                 .map(|binding| binding.map_sym(AnySym::Module)),
@@ -250,20 +230,6 @@ impl ModuleMembers {
             .obligations
             .values
             .outstanding(&self.public.definitions.values)
-    }
-
-    pub fn outstanding_modules<'a>(
-        &'a self,
-    ) -> impl Iterator<
-        Item = &'a (
-            ModuleName,
-            Obligation<ModuleSym, ModuleBind, Id<ModuleType>>,
-        ),
-    > + 'a {
-        self.public
-            .obligations
-            .modules
-            .outstanding(&self.public.definitions.modules)
     }
 }
 

@@ -1,19 +1,20 @@
-//! Receiver-aware resolution over a bound Kola program.
+//! Link a bound Kola program and resolve its references under composition.
 //!
-//! Linking runs in two phases, separated by a type boundary.
+//! [`Linker::new`] constructs receivers and their public [`Surface`]s. A receiver
+//! identifies the module in which a declaration is used. Public references look
+//! up members in that receiver, while private references keep their lexical
+//! declaration and use the incoming receiver for its public dependencies.
 //!
-//! 1. [`Linker::new`] builds the receiver of every module expression: literals,
-//!    aliases, and the compositions `with`, `over` and `using`. Each receiver has a
-//!    public [`Surface`] of winners and obligations. Construction is the only
-//!    phase that mutates, and it reports construction cycles.
-//! 2. Everything afterwards is a read-only query. [`Linker::open`] interprets one
-//!    declaration's reference list under a receiver, and [`Linker::resolve`] opens
-//!    the declarations that whole-program checking requires and orders their
-//!    dependencies.
+//! `with` combines shared children recursively. `using` descends through shared
+//! children and fills the consumer's outstanding value slots with anchored
+//! forwarders. `over` chooses whole submodule winners.
 //!
-//! A receiver is the module a body is used in. Public references resolve against
-//! it, private references keep their lexical declaration, and qualified references
-//! are anchored to the module they name.
+//! Once construction finishes, [`Linker::open`] resolves the references in a
+//! declaration part against a receiver. A qualified read can use an outstanding
+//! value as an assumption while its path stays relative through contained
+//! children. [`Linker::resolve`] opens the declarations required for whole-program
+//! checking, orders their dependencies, and verifies that anchored selections
+//! and the entry file's public `main`, when present, reach no outstanding values.
 
 mod checking;
 mod open;
@@ -23,13 +24,13 @@ mod surface;
 
 pub use checking::OpenDependency;
 pub use open::{Definition, Part, Target};
-pub use receiver::{At, ExprSite, Receiver, Root};
+pub use receiver::{At, ExprSite, ModuleMember, Receiver, Root};
 pub use surface::{Member, Origin, Surface};
 
 use checking::{Checked, Checking};
-use kola_binder::{BoundProgram, DeclarationSite, ReferenceId};
+use kola_binder::{BoundProgram, DeclarationSite, ReferenceId, SourceSite};
 use kola_span::SourceId;
-use kola_tree::node::{AnyName, ModuleName};
+use kola_tree::node::{AnyName, ModuleMergeExpr, ModuleName};
 use receiver::Receivers;
 
 /// Structural failures found while building receivers or opening declarations.
@@ -43,14 +44,20 @@ pub enum LinkError {
     Outstanding(Receiver, AnyName),
     InvalidModuleExpression,
     ModuleCycle(Vec<ExprSite>),
-    RequiredModuleOperand(DeclarationSite),
-    NoLexicalParent(Receiver),
-    /// A path stepped to the parent of a module that is only assumed, such as an
-    /// outstanding abstract submodule. An assumption has no lexical position.
-    ParentOfAssumption {
-        receiver: Receiver,
-        head: ModuleName,
+    /// Recursive composition revisited an active pair of operand receivers.
+    DeepMergeCycle {
+        merge: SourceSite<ModuleMergeExpr>,
+        path: Vec<ModuleName>,
+        /// Ordered operand pairs on the cycle, with the first repeated at the end.
+        pairs: Vec<(Receiver, Receiver)>,
     },
+    /// A shared child contained incompatible provisions.
+    NestedConflict {
+        merge: SourceSite<ModuleMergeExpr>,
+        path: Vec<ModuleName>,
+        conflict: Box<LinkError>,
+    },
+    NoLexicalParent(Receiver),
 
     // Opening and checking.
     UnknownDeclaration(DeclarationSite),
@@ -74,10 +81,6 @@ pub enum LinkError {
         selected: Root,
         cause: Box<OpenDependency>,
     },
-    /// A named signature or module annotation depends on an external assumption.
-    OpenSignature {
-        cause: Box<OpenDependency>,
-    },
     DependencyCycle(Vec<Definition>),
 
     /// The program entry still has outstanding members.
@@ -91,6 +94,24 @@ impl LinkError {
             Self::MissingMember(receiver, key) => Self::SelectsMissing { at, receiver, key },
             Self::Outstanding(receiver, key) => Self::SelectsOutstanding { at, receiver, key },
             other => other,
+        }
+    }
+
+    /// Add the child step through which this written merge reached a failure.
+    fn within_merge(mut self, site: SourceSite<ModuleMergeExpr>, name: ModuleName) -> Self {
+        match &mut self {
+            Self::DeepMergeCycle { merge, path, .. } | Self::NestedConflict { merge, path, .. }
+                if *merge == site =>
+            {
+                path.insert(0, name);
+                self
+            }
+            Self::Conflict(..) => Self::NestedConflict {
+                merge: site,
+                path: vec![name],
+                conflict: Box::new(self),
+            },
+            _ => self,
         }
     }
 }
@@ -110,10 +131,13 @@ impl Linker {
         Ok(Self { bound, receivers })
     }
 
-    /// The receiver a module expression denotes. Every expression was built by
-    /// [`Linker::new`], so this is a lookup.
+    /// Look up the receiver of a module expression prepared by [`Linker::new`].
+    /// Use [`Linker::module_member`] when the way a public member reaches that
+    /// receiver also matters.
     pub fn receiver_of(&self, site: ExprSite) -> Result<Receiver, LinkError> {
-        self.receivers.prepared_receiver(site)
+        self.receivers
+            .prepared_module(site)
+            .map(ModuleMember::receiver)
     }
 
     /// Access lexical bindings and recover the syntax of an occurrence or declaration.
@@ -121,9 +145,21 @@ impl Linker {
         &self.bound
     }
 
-    /// Read the surface of a literal or composition.
+    /// Read the public surface of a receiver, including a generated child.
     pub fn surface(&self, receiver: Receiver) -> Option<&Surface> {
         self.receivers.surface(receiver)
+    }
+
+    /// Look up a public submodule's target and how selection reaches it.
+    ///
+    /// The same target can be [`ModuleMember::Contained`] through one member and
+    /// [`ModuleMember::Anchored`] through another.
+    pub fn module_member(
+        &self,
+        receiver: Receiver,
+        name: ModuleName,
+    ) -> Result<ModuleMember, LinkError> {
+        self.receivers.module_member(&self.bound, receiver, name)
     }
 
     /// Look up the current public winner in this receiver.
@@ -138,13 +174,16 @@ impl Linker {
             .expect("generated forwarder has a provider winner")
     }
 
-    /// Check the entry, open everything the receivers asked to be checked, and order
-    /// the resulting dependencies.
+    /// Validate selections and prepare contextual reads and a dependency-first definition order.
+    ///
+    /// Every public slot in the entry file's own surface must have a winner. If
+    /// the file has a public `main`, its dependencies must also be closed, including
+    /// any dependencies reached through a contained child.
     pub fn resolve(self, entry_file: SourceId) -> Result<ResolvedProgram, LinkError> {
         let entry = Receiver::of_file(&self.bound, entry_file)?;
         self.require_entry_complete(entry)?;
 
-        let work = Checking::collect(&self)?;
+        let work = Checking::collect(&self, entry)?;
         let checked = work.finish(&self)?;
 
         Ok(ResolvedProgram {
@@ -154,7 +193,7 @@ impl Linker {
         })
     }
 
-    /// The program entry is the one place an open module is rejected outright.
+    /// Require the entry file's own surface to have a winner for every slot.
     fn require_entry_complete(&self, entry: Receiver) -> Result<(), LinkError> {
         let surface = self.surface(entry).expect("a file root has a surface");
         if surface.is_complete() {
@@ -184,13 +223,14 @@ impl ResolvedProgram {
     }
 
     /// Iterate over contextual definitions and retained contracts in dependency-first order.
+    /// Generated child modules are represented by their surfaces.
     pub fn definitions(&self) -> impl Iterator<Item = Definition> + '_ {
         self.checked.order.iter().copied()
     }
 
     /// Borrow the prepared reads for a written declaration part.
     /// A written part with zero reads yields an empty slice.
-    /// An absent or unprepared part, or a generated forwarder, yields `None`.
+    /// An absent or unprepared part yields `None`, as does a generated origin.
     pub fn reads(&self, definition: Definition, part: Part) -> Option<&[(ReferenceId, Target)]> {
         let Origin::Written(site) = definition.origin else {
             return None;
@@ -206,7 +246,7 @@ impl ResolvedProgram {
         self.linker.bound()
     }
 
-    /// Look up a public winner, including a generated forwarder.
+    /// Look up a public winner, including a forwarder or generated child module.
     /// Unknown receivers, absent keys and outstanding slots yield `None`.
     pub fn winner(&self, receiver: Receiver, key: AnyName) -> Option<Definition> {
         self.linker.winner(receiver, key)

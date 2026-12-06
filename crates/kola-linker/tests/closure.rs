@@ -21,7 +21,7 @@ fn selects_closed_members_of_open_modules() {
 fn selected_winner_reports_chain_to_assumption() {
     let (linker, api, mut names) = fixture(
         "{ module api = { required : Num, private helper = required, answer = helper },
-           main = api::answer }",
+           module caller = { main = api::answer } }",
     );
     let receiver = linker.receiver_of(api).unwrap();
     let Receiver::Literal(tree) = receiver else {
@@ -33,7 +33,11 @@ fn selected_winner_reports_chain_to_assumption() {
     };
     let [answer, helper, required, main] =
         ["answer", "helper", "required", "main"].map(|s| ValueName::new(names.intern(s)));
-    let main = value(api.tree, main);
+    let caller = sibling(&linker, api, ModuleName::new(names.intern("caller")));
+    let Receiver::Literal(caller) = linker.receiver_of(caller).unwrap() else {
+        panic!("expected literal caller");
+    };
+    let main = value(caller, main);
     let helper = value(tree, helper);
     let path = [value(tree, answer), helper].map(|site| Definition {
         origin: Origin::Written(site),
@@ -67,62 +71,6 @@ fn selected_winner_reports_chain_to_assumption() {
         }),
     };
     assert_eq!(linker.resolve(api.tree.file).err(), Some(expected));
-}
-
-/// A constant winner can owe several contracts. A symbolic type projection in any one
-/// of those contracts blocks selection until the effective receiver supplies the module.
-#[test]
-fn checks_retained_contracts_in_the_selected_receiver() {
-    let modules = "module api = { module backend : {}, x : backend::T },
-        module m = api with { x : Num } with { x = 1 },
-        module ready = m with { module backend = { type T = Num } }";
-    let (bound, entry, _) = bind(&format!("{{ {modules}, main = ready::x }}"), &[]);
-    Linker::new(bound).unwrap().resolve(entry.file).unwrap();
-
-    let (linker, scope, mut names) = fixture(&format!("{{ {modules}, main = m::x }}"));
-    let receiver = linker
-        .receiver_of(sibling(&linker, scope, ModuleName::new(names.intern("m"))))
-        .unwrap();
-    let key = ValueName::new(names.intern("x")).into();
-    let backend = ModuleName::new(names.intern("backend")).into();
-    let member = linker.surface(receiver).unwrap().member(key).unwrap();
-    assert_eq!(member.obligations.len(), 2);
-    let (contract, read) = member
-        .obligations
-        .iter()
-        .find_map(|&site| {
-            linker
-                .bound()
-                .declaration_references(site)
-                .unwrap()
-                .annotation
-                .first()
-                .map(|&id| (site, site.tree.site(id)))
-        })
-        .unwrap();
-    let Err(LinkError::SelectsOpenMember {
-        selected, cause, ..
-    }) = linker.resolve(scope.tree.file)
-    else {
-        panic!("expected open retained contract");
-    };
-    assert_eq!(selected, Root { receiver, key });
-    assert_eq!(
-        cause.path,
-        [Definition {
-            origin: Origin::Written(contract),
-            receiver
-        }]
-    );
-    assert_eq!(
-        cause.outstanding,
-        Root {
-            receiver,
-            key: backend
-        }
-    );
-    assert_eq!(cause.read, read);
-    assert!(matches!(read.node, ReferenceId::Type(_)));
 }
 
 /// Checking the generated forwarder demands the provider's member in its own receiver.
@@ -163,57 +111,40 @@ fn forwarder_demands_its_anchored_provider() {
     assert_eq!(cause.outstanding.receiver, provider);
 }
 
-/// An operand selection is subject to the retained signature on the selected submodule.
+/// Naming a nested module as an operand does not demand closure of all its exports.
 #[test]
-fn operand_demands_the_selected_module_contract() {
+fn operand_can_select_an_open_child() {
     let (bound, entry, _) = bind(
-        "{ module api = { module backend : {}, module child : { n : backend::T } }
-                        with { module child = { n = 1 } },
-           module alias = api::child }",
+        "{ module api = { module child = { n : Num } } with
+                        { module child = { ready = 1 } },
+           module alias = api::child, main = alias::ready }",
         &[],
     );
-    assert!(matches!(
-        Linker::new(bound).unwrap().resolve(entry.file),
-        Err(LinkError::SelectsOpenMember {
-            at: At::Segment { index: 1, .. },
-            ..
-        })
-    ));
-}
-
-/// Only signatures demand closure of their external type dependencies.
-#[test]
-fn rejects_signature_dependencies_on_assumed_modules() {
-    for (signature, chain_length) in [
-        ("module type S = { read : backend::Item }", 1),
-        ("type T = backend::Item, module type S = { read : T }", 2),
-        ("type T = backend::Item, module child : { read : T }", 2),
-    ] {
-        let (bound, entry, mut names) = bind(
-            &format!("{{ module api = {{ module backend : {{}}, {signature} }} }}"),
-            &[],
-        );
-        let backend = ModuleName::new(names.intern("backend"));
-        let linker = Linker::new(bound).unwrap();
-        let Err(LinkError::OpenSignature { cause }) = linker.resolve(entry.file) else {
-            panic!("expected an open signature for {signature}");
-        };
-        assert_eq!(cause.path.len(), chain_length, "{cause:?}");
-        assert_eq!(cause.outstanding.key, backend.into());
-        assert_eq!(cause.outstanding.receiver, cause.path[0].receiver);
-        assert!(matches!(cause.read.node, ReferenceId::Type(_)));
-    }
-}
-
-/// A signature can read a closed alias even when its surrounding module is open.
-/// Other declarations may interpret a symbolic type projection.
-#[test]
-fn allows_closed_signature_dependencies_and_symbolic_body_types() {
-    let source = "{ module api = {
-        module backend : {}, type Closed = Num, type Open = backend::Item,
-        module type S = { read : Closed }, module child : S,
-        value : Open
-    } }";
-    let (bound, entry, _) = bind(source, &[]);
     Linker::new(bound).unwrap().resolve(entry.file).unwrap();
+}
+
+/// The entry point cannot use an open value through a receiver-relative child path.
+#[test]
+fn entry_requires_closure_through_relative_child_reads() {
+    let (bound, entry, mut names) = bind(
+        "{ module api = { module child = { n : Num }, answer = child::n },
+           main = api::answer }",
+        &[],
+    );
+    let Err(LinkError::SelectsOpenMember {
+        at: At::Entry,
+        selected,
+        cause,
+    }) = Linker::new(bound).unwrap().resolve(entry.file)
+    else {
+        panic!("expected an open entry point");
+    };
+    assert_eq!(selected.receiver, Receiver::Literal(entry));
+    assert_eq!(selected.key, ValueName::new(names.intern("main")).into());
+    assert_eq!(cause.path.len(), 2);
+    assert_eq!(
+        cause.outstanding.key,
+        ValueName::new(names.intern("n")).into()
+    );
+    assert!(matches!(cause.read.node, ReferenceId::Value(_)));
 }

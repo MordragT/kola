@@ -1,4 +1,15 @@
 //! Collect contextual reads, order their dependencies, and check selection demands.
+//!
+//! A source seed checks a written literal's public surface and its private
+//! declarations. A surface seed checks the receiver's effective public members.
+//! Both include generated children, whose members would otherwise have no
+//! checking boundary unless a read selected them.
+//!
+//! Scheduling a member opens its winner and retained contracts in its receiver.
+//! A closure demand additionally rejects any transitive read of an outstanding
+//! value. The entry file's public `main`, when present, has an implicit demand.
+//! The separate entry surface check in [`Linker::resolve`] requires a winner for
+//! each of the file's own public slots.
 
 use crate::{
     Definition, LinkError, Linker, Origin, Part, Receiver, Target,
@@ -6,9 +17,9 @@ use crate::{
     receiver::{At, Demand, Root, Seed},
 };
 use kola_binder::{DeclarationSite, ReferenceId, TreeId, TreeSite};
-use kola_collections::DependencyGraph;
-use kola_tree::node::{Bind, Vis};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use kola_collections::{DependencyGraph, Reach, Worklist};
+use kola_tree::node::Vis;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod tests;
@@ -28,14 +39,14 @@ pub(super) struct Checked {
 pub struct OpenDependency {
     /// Contextual definitions from the start of the dependency chain to the unresolved read.
     pub path: Vec<Definition>,
-    /// The assumption read or symbolic projection in the last definition.
+    /// The assumption read in the last definition.
     pub read: TreeSite<ReferenceId>,
-    /// The unresolved slot, or the assumed module at the head of the projection.
+    /// The unresolved slot that was read.
     pub outstanding: Root,
 }
 
 impl Root {
-    /// Enumerate the winner and every retained contract interpreted in this receiver.
+    /// Enumerate definitions to open for a winner and its retained contracts.
     fn definitions(self, linker: &Linker) -> impl Iterator<Item = Definition> + '_ {
         let member = linker
             .surface(self.receiver)
@@ -44,6 +55,7 @@ impl Root {
         member
             .winner
             .into_iter()
+            .filter(|origin| !matches!(origin, Origin::MergedModule(_)))
             .chain(member.obligations.iter().copied().map(Origin::Written))
             .map(move |origin| Definition {
                 origin,
@@ -59,10 +71,11 @@ impl Root {
 pub(super) struct Checking {
     /// Members already expanded into their winner and obligations.
     members: BTreeSet<Root>,
+    /// Receivers whose entire surface has been walked, including generated children.
+    surfaces: BTreeSet<Receiver>,
     /// Keep each selection for the closure check, even when its root was already scheduled.
     demands: Vec<Demand>,
-    scheduled: BTreeSet<Definition>,
-    pending: Vec<Definition>,
+    pending: Worklist<Definition>,
     dependencies: DependencyGraph<Definition>,
     /// One written witness per definition that reads an assumption directly.
     sources: BTreeMap<Definition, (TreeSite<ReferenceId>, Root)>,
@@ -71,12 +84,23 @@ pub(super) struct Checking {
 
 impl Checking {
     /// Open every required definition and collect its reads, dependencies, and selection demands.
-    pub(super) fn collect(linker: &Linker) -> Result<Self, LinkError> {
+    pub(super) fn collect(linker: &Linker, entry: Receiver) -> Result<Self, LinkError> {
         let mut work = Self::default();
         for seed in linker.receivers.seeds() {
             work.seed(linker, seed);
         }
         work.open_all(linker)?;
+
+        // The file boundary already checked this definition. Prefer a written
+        // selection's location if it reports the same open dependency.
+        if let Some(name) = linker.bound.main_name()
+            && linker.winner(entry, name.into()).is_some()
+        {
+            work.demands.push(Demand {
+                root: Root::new(entry, name),
+                at: At::Entry,
+            });
+        }
         Ok(work)
     }
 
@@ -86,11 +110,12 @@ impl Checking {
             .dependencies
             .topological_sort()
             .map_err(|cycle| LinkError::DependencyCycle(cycle.path().to_vec()))?;
-        let reached = self
-            .dependencies
-            .dependents_closure(self.sources.keys().copied());
-        self.check_demands(linker, &reached)?;
-        self.check_signatures(&reached)?;
+        if !self.sources.is_empty() {
+            let reached = self
+                .dependencies
+                .dependents_closure(self.sources.keys().copied());
+            self.check_demands(linker, &reached)?;
+        }
         Ok(Checked {
             reads: self.reads,
             order,
@@ -123,13 +148,23 @@ impl Checking {
         }
     }
 
-    /// A validation boundary: every member of the receiver's public surface.
+    /// Walk a validation boundary and its generated children once, even when
+    /// individual members have already been scheduled.
     fn surface(&mut self, linker: &Linker, receiver: Receiver) {
-        let surface = linker
-            .surface(receiver)
-            .expect("checking root has a surface");
-        for (&key, _) in surface.members() {
-            self.member(linker, Root { receiver, key });
+        let mut pending = vec![receiver];
+        while let Some(receiver) = pending.pop() {
+            if !self.surfaces.insert(receiver) {
+                continue;
+            }
+            let surface = linker
+                .surface(receiver)
+                .expect("checking root has a surface");
+            for (&key, member) in surface.members() {
+                self.member(linker, Root { receiver, key });
+                if let Some(Origin::MergedModule(child)) = member.winner {
+                    pending.push(child);
+                }
+            }
         }
     }
 
@@ -151,9 +186,8 @@ impl Checking {
 
     /// Enqueue a definition on first discovery, including isolated graph nodes.
     fn schedule(&mut self, definition: Definition) {
-        if self.scheduled.insert(definition) {
+        if self.pending.push(definition) {
             self.dependencies.add_node(definition);
-            self.pending.push(definition);
         }
     }
 
@@ -170,79 +204,32 @@ impl Checking {
             Target::Definition(to) => return self.dependency(from, to),
             Target::Module(_) => return,
             Target::Assumption { receiver, key } => Root::new(receiver, key),
-            Target::Projection { receiver, head, .. } => Root::new(receiver, head),
         };
         self.sources.entry(from).or_insert((read, outstanding));
     }
 
     /// Require each selected winner and its retained contracts to be closed.
-    fn check_demands(
-        &self,
-        linker: &Linker,
-        reached: &HashMap<Definition, Option<Definition>>,
-    ) -> Result<(), LinkError> {
-        if reached.is_empty() {
-            return Ok(());
-        }
+    fn check_demands(&self, linker: &Linker, reached: &Reach<Definition>) -> Result<(), LinkError> {
         for demand in &self.demands {
-            if let Some(definition) = demand
+            if let Some(path) = demand
                 .root
                 .definitions(linker)
-                .find(|d| reached.contains_key(d))
+                .find_map(|definition| reached.chain(definition))
             {
                 return Err(LinkError::SelectsOpenMember {
                     at: demand.at,
                     selected: demand.root,
-                    cause: Box::new(self.open_dependency(definition, reached)),
+                    cause: Box::new(self.open_dependency(path)),
                 });
             }
         }
         Ok(())
     }
 
-    /// Require signatures to be independent of assumptions outside the signature.
-    fn check_signatures(
-        &self,
-        reached: &HashMap<Definition, Option<Definition>>,
-    ) -> Result<(), LinkError> {
-        if reached.is_empty() {
-            return Ok(());
-        }
-        for &definition in &self.scheduled {
-            let Origin::Written(site) = definition.origin else {
-                continue;
-            };
-            let is_signature = match site.node {
-                Bind::ModuleType(_) => true,
-                Bind::Module(_) => {
-                    self.reads
-                        .contains_key(&(site, definition.receiver, Part::Annotation))
-                }
-                _ => false,
-            };
-            // The module implementation records only operand targets, which do not
-            // contribute graph edges. Edges from a module bind come from its signature.
-            if is_signature && reached.contains_key(&definition) {
-                return Err(LinkError::OpenSignature {
-                    cause: Box::new(self.open_dependency(definition, reached)),
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// Follow the closure predecessors from a definition to its direct symbolic read.
-    fn open_dependency(
-        &self,
-        mut reader: Definition,
-        reached: &HashMap<Definition, Option<Definition>>,
-    ) -> OpenDependency {
-        let mut path = vec![reader];
-        while let Some(next) = reached[&reader] {
-            reader = next;
-            path.push(reader);
-        }
-        let (read, outstanding) = self.sources[&reader];
+    /// Locate the assumption read at the end of the dependency chain.
+    fn open_dependency(&self, path: Vec<Definition>) -> OpenDependency {
+        let reader = path.last().expect("a closure witness ends at a source");
+        let (read, outstanding) = self.sources[reader];
         OpenDependency {
             path,
             read,
@@ -258,7 +245,10 @@ impl Checking {
                 Origin::Written(site) => {
                     for part in linker.bound.written_parts(site) {
                         let opened = linker.open_part(site, definition.receiver, part)?;
-                        for demand in opened.demands {
+                        for root in opened.selections.members {
+                            self.member(linker, root);
+                        }
+                        for demand in opened.selections.demands {
                             self.demand(linker, demand);
                         }
                         for (id, target) in &opened.reads {
@@ -279,6 +269,7 @@ impl Checking {
                     );
                     self.dependency(definition, target);
                 }
+                Origin::MergedModule(_) => unreachable!("a generated module has no body to open"),
             }
         }
         Ok(())

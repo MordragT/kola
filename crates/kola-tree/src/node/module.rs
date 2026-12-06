@@ -5,7 +5,7 @@ use kola_print::prelude::*;
 use kola_relations::TryCast;
 use serde::{Deserialize, Serialize};
 
-use super::{Expr, ModuleName, ModuleTypeName, TypeName, TypeScheme, ValueName};
+use super::{Expr, ModuleName, TypeName, TypeScheme, ValueName};
 use crate::prelude::*;
 use crate::print::TreePrinter;
 
@@ -43,7 +43,6 @@ pub enum Bind {
     Value(Id<ValueBind>),
     Type(Id<TypeBind>),
     Module(Id<ModuleBind>),
-    ModuleType(Id<ModuleTypeBind>),
     Error(Id<BindError>),
 }
 
@@ -53,7 +52,6 @@ impl<'a> Notate<'a, Bind> for TreePrinter<'a> {
             Bind::Value(v) => self.notate(v, arena),
             Bind::Type(t) => self.notate(t, arena),
             Bind::Module(m) => self.notate(m, arena),
-            Bind::ModuleType(mt) => self.notate(mt, arena),
             Bind::Error(e) => self.notate(e, arena),
         }
     }
@@ -149,16 +147,14 @@ pub struct TypeBind {
 pub struct ModuleBind {
     pub vis: Id<Vis>,
     pub name: Id<ModuleName>,
-    pub ty: Option<Id<ModuleType>>,
-    pub value: Option<Id<ModuleExpr>>,
+    pub value: Id<ModuleExpr>,
 }
 
 impl ModuleBind {
     pub fn new_in<M>(
         vis: Vis,
         name: ModuleName,
-        ty: Option<ModuleType>,
-        value: Option<ModuleExpr>,
+        value: ModuleExpr,
         meta: M,
         builder: &mut Tree<M>,
     ) -> Id<Self>
@@ -167,18 +163,9 @@ impl ModuleBind {
     {
         let vis = builder.alloc_located((vis, meta.clone()));
         let name = builder.alloc_located((name, meta.clone()));
-        let ty = ty.map(|sig| builder.alloc_located((sig, meta.clone())));
-        let value = value.map(|value| builder.alloc_located((value, meta.clone())));
+        let value = builder.alloc_located((value, meta.clone()));
 
-        builder.alloc_located((
-            Self {
-                vis,
-                name,
-                ty,
-                value,
-            },
-            meta.clone(),
-        ))
+        builder.alloc_located((Self { vis, name, value }, meta))
     }
 }
 
@@ -280,103 +267,4 @@ pub struct ModuleMergeExpr {
     pub lhs: Id<ModuleExpr>,
     pub rhs: Id<ModuleExpr>,
     pub op: ModuleOp,
-}
-
-#[derive(
-    Debug, Notate, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[notate(with = TreePrinter<'a>, color = "green")]
-pub struct ModuleTypeBind {
-    pub vis: Id<Vis>,
-    pub name: Id<ModuleTypeName>,
-    pub ty: Id<ModuleType>,
-}
-
-#[derive(
-    Debug, From, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TryCast,
-)]
-pub enum ModuleType {
-    Qualified(Id<QualifiedModuleType>),
-    Concrete(Id<ConcreteModuleType>),
-}
-
-impl<'a> Notate<'a, ModuleType> for TreePrinter<'a> {
-    fn notate(self, value: &ModuleType, arena: &'a Bump) -> Notation<'a> {
-        match value {
-            ModuleType::Qualified(q) => self.notate(q, arena),
-            ModuleType::Concrete(c) => self.notate(c, arena),
-        }
-    }
-}
-
-#[derive(
-    Debug, Notate, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[notate(with = TreePrinter<'a>, color = "green")]
-pub struct QualifiedModuleType {
-    pub path: Option<Id<ModulePath>>,
-    pub ty: Id<ModuleTypeName>,
-}
-
-#[derive(
-    Debug, Notate, From, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[notate(with = TreePrinter<'a>, color = "green")]
-pub struct ConcreteModuleType(pub SliceId<Spec>);
-
-#[derive(
-    Debug,
-    EnumAsInner,
-    From,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    TryCast,
-)]
-pub enum Spec {
-    Value(Id<ValueSpec>),
-    Module(Id<ModuleSpec>),
-    Error(Id<SpecError>),
-}
-
-impl<'a> Notate<'a, Spec> for TreePrinter<'a> {
-    fn notate(self, value: &Spec, arena: &'a Bump) -> Notation<'a> {
-        match value {
-            Spec::Value(v) => self.notate(v, arena),
-            Spec::Module(m) => self.notate(m, arena),
-            Spec::Error(e) => self.notate(e, arena),
-        }
-    }
-}
-
-#[derive(
-    Debug, Notate, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[notate(with = TreePrinter<'a>, color = "red")]
-pub struct SpecError;
-
-// f : Num -> Num
-#[derive(
-    Debug, Notate, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[notate(with = TreePrinter<'a>, color = "green")]
-pub struct ValueSpec {
-    pub name: Id<ValueName>,
-    pub ty: Id<TypeScheme>,
-}
-
-// module M : { ... }
-#[derive(
-    Debug, Notate, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[notate(with = TreePrinter<'a>, color = "green")]
-pub struct ModuleSpec {
-    pub name: Id<ModuleName>,
-    pub ty: Id<ModuleType>,
 }

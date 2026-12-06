@@ -127,6 +127,7 @@ impl ProgramTyper<'_> {
     fn check_definition(&mut self, definition: Definition) -> Option<()> {
         let site = match definition.origin {
             Origin::Written(site) => site,
+            Origin::MergedModule(_) => return Some(()),
             Origin::Forwarded { provider, key } => {
                 let target = self.program.linker.forward_target(provider, key);
                 if let Some(scheme) = self.results.scheme(target).cloned() {
@@ -153,20 +154,15 @@ impl ProgramTyper<'_> {
                 let scheme = nodes.get_unchecked(id).clone();
                 (nodes, scheme)
             }
-            node::Bind::Module(id) if tree.get(id).ty.is_none() => return Some(()),
-            binding => {
-                let loc = match binding {
-                    node::Bind::Value(id) => *tree.get_span(id),
-                    node::Bind::Module(id) => *tree.get_span(id),
-                    node::Bind::ModuleType(id) => *tree.get_span(id),
-                    _ => unreachable!("a linked definition has valid syntax"),
-                };
+            node::Bind::Module(_) => return Some(()),
+            node::Bind::Value(id) => {
                 self.report.add_diagnostic(Diagnostic::error(
-                    loc,
-                    "Typing this module contract or signature is not yet supported",
+                    *tree.get_span(id),
+                    "Value obligation has no checked contract",
                 ));
                 return None;
             }
+            node::Bind::Error(_) => unreachable!("a linked definition has valid syntax"),
         };
         self.results.schemes.insert(definition, scheme);
         self.results.nodes.insert(definition, nodes);

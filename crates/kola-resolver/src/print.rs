@@ -85,13 +85,6 @@ impl<'a> Decorator<'a> for ResolutionDecorator<'a> {
                 .expect("resolution metadata missing")
                 .red()
                 .display_in(arena),
-            AnyId::ModuleTypeBind(id) => self
-                .0
-                .module_type_binds
-                .get_opt(id)
-                .expect("resolution metadata missing")
-                .red()
-                .display_in(arena),
             AnyId::ModuleBody(id) => self
                 .0
                 .module_bodies
@@ -116,13 +109,6 @@ impl<'a> Decorator<'a> for ResolutionDecorator<'a> {
             AnyId::ModuleImport(id) => self
                 .0
                 .module_imports
-                .get_opt(id)
-                .expect("resolution metadata missing")
-                .red()
-                .display_in(arena),
-            AnyId::QualifiedModuleType(id) => self
-                .0
-                .qualified_module_types
                 .get_opt(id)
                 .expect("resolution metadata missing")
                 .red()

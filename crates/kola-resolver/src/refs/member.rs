@@ -1,11 +1,11 @@
 use kola_span::{Diagnostic, Loc, Report};
 use kola_tree::{
-    node::{self, ModuleTypeName, TypeName, ValueName},
+    node::{self, TypeName, ValueName},
     prelude::Id,
 };
 
 use crate::{
-    metadata::{ResolvedModule, ResolvedModuleType, ResolvedType, ResolvedValue},
+    metadata::{ResolvedModule, ResolvedType, ResolvedValue},
     module::ModuleTable,
     symbol::ModuleSym,
 };
@@ -24,13 +24,6 @@ pub enum MemberLookup {
         source: ModuleSym,
         path: Id<node::ModulePath>,
         name: TypeName,
-        loc: Loc,
-    },
-    ModuleType {
-        id: Id<node::QualifiedModuleType>,
-        source: ModuleSym,
-        path: Id<node::ModulePath>,
-        name: ModuleTypeName,
         loc: Loc,
     },
 }
@@ -118,46 +111,6 @@ pub fn resolve_members(modules: &mut ModuleTable, queries: &[MemberLookup], repo
                     report.add_diagnostic(missing_member(loc, target_loc, "Type"));
                 }
             }
-            MemberLookup::ModuleType {
-                id,
-                source,
-                path,
-                name,
-                loc,
-            } => {
-                let Some(target) = resolved_target(modules, source, path) else {
-                    continue;
-                };
-
-                if let Some(diagnostic) = incomplete_target(modules, source, target, loc) {
-                    report.add_diagnostic(diagnostic);
-                    continue;
-                }
-
-                let (target_loc, definition) = {
-                    let module = &modules[target];
-                    (
-                        module.loc,
-                        module
-                            .members
-                            .public
-                            .definitions
-                            .module_types
-                            .definition(name)
-                            .copied(),
-                    )
-                };
-
-                if let Some(definition) = definition {
-                    modules
-                        .get_mut(source)
-                        .expect("source module missing")
-                        .nodes
-                        .set(id, ResolvedModuleType(definition.sym));
-                } else {
-                    report.add_diagnostic(missing_member(loc, target_loc, "Module type"));
-                }
-            }
         }
     }
 }
@@ -183,9 +136,7 @@ fn incomplete_target(
 
     let module = &modules[target];
 
-    if module.members.outstanding_values().next().is_some()
-        || module.members.outstanding_modules().next().is_some()
-    {
+    if module.members.outstanding_values().next().is_some() {
         Some(
             Diagnostic::error(loc, "Module is incomplete")
                 .with_help("Only complete modules can be selected from outside.")

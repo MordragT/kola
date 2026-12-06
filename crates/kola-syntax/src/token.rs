@@ -299,7 +299,6 @@ const impl<'t> From<LiteralT<'t>> for Literal {
     Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub enum Symbol {
-    ModuleType,
     Module,
     Kind,
     Effect,

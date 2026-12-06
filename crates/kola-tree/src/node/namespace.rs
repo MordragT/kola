@@ -12,7 +12,6 @@ use crate::print::TreePrinter;
     Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub enum NamespaceKind {
-    ModuleType,
     Module,
     Kind,
     Type,
@@ -22,7 +21,6 @@ pub enum NamespaceKind {
 mod sealed {
     pub trait Sealed {}
 
-    impl Sealed for super::ModuleTypeNamespace {}
     impl Sealed for super::ModuleNamespace {}
     impl Sealed for super::KindNamespace {}
     impl Sealed for super::TypeNamespace {}
@@ -31,15 +29,6 @@ mod sealed {
 
 pub trait Namespace: sealed::Sealed {
     const KIND: NamespaceKind;
-}
-
-#[derive(
-    Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-pub struct ModuleTypeNamespace;
-
-impl Namespace for ModuleTypeNamespace {
-    const KIND: NamespaceKind = NamespaceKind::ModuleType;
 }
 
 #[derive(
@@ -78,7 +67,6 @@ impl Namespace for ValueNamespace {
     const KIND: NamespaceKind = NamespaceKind::Value;
 }
 
-pub type ModuleTypeName = Name<ModuleTypeNamespace>;
 pub type ModuleName = Name<ModuleNamespace>;
 pub type KindName = Name<KindNamespace>;
 pub type TypeName = Name<TypeNamespace>;
@@ -243,7 +231,6 @@ impl<'a, N> Notate<'a, Name<N>> for TreePrinter<'a> {
     Deserialize,
 )]
 pub enum AnyName {
-    ModuleType(ModuleTypeName),
     Module(ModuleName),
     Kind(KindName),
     Type(TypeName),
@@ -253,7 +240,6 @@ pub enum AnyName {
 impl AnyName {
     pub fn kind(&self) -> NamespaceKind {
         match self {
-            AnyName::ModuleType(_) => NamespaceKind::ModuleType,
             AnyName::Module(_) => NamespaceKind::Module,
             AnyName::Kind(_) => NamespaceKind::Kind,
             AnyName::Type(_) => NamespaceKind::Type,
@@ -263,7 +249,6 @@ impl AnyName {
 
     pub fn as_str_key(&self) -> &StrKey {
         match self {
-            AnyName::ModuleType(name) => name.as_str_key(),
             AnyName::Module(name) => name.as_str_key(),
             AnyName::Kind(name) => name.as_str_key(),
             AnyName::Type(name) => name.as_str_key(),

@@ -118,13 +118,13 @@ fn using_accepts_an_open_provider() {
 #[test]
 fn literal_headers_distinguish_requirements_and_hide_private_names() {
     let (linker, expr, mut names) = fixture(
-        "{ module app = { backend = 1, module backend : S, module type S = { n : T },
+        "{ module app = { backend = 1, module backend = {}, need : Num,
                           type T = Num, private helper = 2 } }",
     );
     let receiver = linker.receiver_of(expr).unwrap();
     let surface = linker.surface(receiver).unwrap();
     let shared = names.intern("backend");
-    let required = AnyName::Module(ModuleName::new(shared));
+    let required = AnyName::Value(ValueName::new(names.intern("need")));
     assert!(surface.outstanding().eq([required]));
     assert_eq!(surface.member(required).unwrap().obligations.len(), 1);
     assert_eq!(surface.members().count(), 4);
@@ -132,7 +132,7 @@ fn literal_headers_distinguish_requirements_and_hide_private_names() {
     for key in [
         AnyName::Value(ValueName::new(shared)),
         AnyName::Type(TypeName::new(names.intern("T"))),
-        AnyName::ModuleType(ModuleTypeName::new(names.intern("S"))),
+        AnyName::Module(ModuleName::new(shared)),
     ] {
         assert!(matches!(
             surface.member(key).unwrap().winner,
@@ -185,7 +185,7 @@ fn alias_cycles_report_the_closed_path() {
     let [a, b] = ["a", "b"].map(|name| {
         let header = &bound.module(entry).unwrap().declarations.modules
             [&ModuleName::new(names.intern(name))];
-        bound.module_value(entry.site(header.declaration)).unwrap()
+        bound.module_value(entry.site(header.declaration))
     });
     let Err(LinkError::ModuleCycle(path)) = Linker::new(bound) else {
         panic!("expected alias cycle during construction");
@@ -212,55 +212,29 @@ fn qualified_operands_follow_child_and_lexical_parent() {
     assert_eq!(linker.receiver_of(parent), Ok(base_receiver));
 }
 
-/// Selecting a forwarded module follows the anchored provider even when a matched child is open.
+/// A missing operand segment identifies the written selection.
 #[test]
-fn module_operands_follow_anchored_forwarders() {
-    let (linker, scope, mut names) = fixture(
-        "{ module needs = { module api : {} }, module provider = { module api = {} },
-           module linked = needs using (needs using provider), module via = linked::api,
-           module original = provider::api, module partial = needs using { module api = { n : Num } }, module child = partial::api }"
+fn operand_error_locates_the_absent_member() {
+    let (bound, entry, mut names) = bind(
+        "{ module base = { module child = {} }, module selected = base::absent }",
+        &[],
     );
-    let [via, original, child] = ["via", "original", "child"]
-        .map(|name| sibling(&linker, scope, ModuleName::new(names.intern(name))));
-    let target = linker.receiver_of(original).unwrap();
-    assert_eq!(linker.receiver_of(via), Ok(target));
-    let child = linker.receiver_of(child).unwrap();
-    let n = AnyName::Value(ValueName::new(names.intern("n")));
-    assert!(linker.surface(child).unwrap().outstanding().eq([n]));
-}
-
-/// Construction distinguishes an absent operand segment from one awaiting a provision.
-#[test]
-fn operand_errors_distinguish_outstanding_and_absent_members() {
-    for name in ["child", "absent"] {
-        let (bound, entry, mut names) = bind(
-            &format!(
-                "{{ module base = {{ module child : {{}} }}, module selected = base::{name} }}"
-            ),
-            &[],
-        );
-        let base = bound.module(entry).unwrap().declarations.modules
-            [&ModuleName::new(names.intern("base"))]
-            .declaration;
-        let expr = bound.module_value(entry.site(base)).unwrap();
-        let kola_binder::BoundModuleExpr::Literal(tree) = bound.module_expr(expr) else {
-            panic!("expected literal base");
-        };
-        let receiver = Receiver::Literal(tree);
-        let key = AnyName::Module(ModuleName::new(names.intern(name)));
-        let selected = bound.module(entry).unwrap().declarations.modules
-            [&ModuleName::new(names.intern("selected"))]
-            .declaration;
-        let operand = bound.module_value(entry.site(selected)).unwrap();
-        let kola_binder::BoundModuleExpr::Path(path) = bound.module_expr(operand) else {
-            panic!("expected a path operand");
-        };
-        let at = At::Segment { path, index: 1 };
-        let expected = if name == "child" {
-            LinkError::SelectsOutstanding { at, receiver, key }
-        } else {
-            LinkError::SelectsMissing { at, receiver, key }
-        };
-        assert_eq!(Linker::new(bound).err(), Some(expected));
-    }
+    let declaration = |name| bound.module(entry).unwrap().declarations.modules[&name].declaration;
+    let base = declaration(ModuleName::new(names.intern("base")));
+    let expr = bound.module_value(entry.site(base));
+    let kola_binder::BoundModuleExpr::Literal(tree) = bound.module_expr(expr) else {
+        panic!("expected literal base");
+    };
+    let receiver = Receiver::Literal(tree);
+    let key = AnyName::Module(ModuleName::new(names.intern("absent")));
+    let selected = declaration(ModuleName::new(names.intern("selected")));
+    let operand = bound.module_value(entry.site(selected));
+    let kola_binder::BoundModuleExpr::Path(path) = bound.module_expr(operand) else {
+        panic!("expected a path operand");
+    };
+    let at = At::Segment { path, index: 1 };
+    assert_eq!(
+        Linker::new(bound).err(),
+        Some(LinkError::SelectsMissing { at, receiver, key })
+    );
 }

@@ -1,7 +1,7 @@
 use indexmap::IndexMap;
 use kola_span::{Loc, SourceId};
 use kola_tree::{
-    node::{ModuleTypeBind, TypeBind, ValueBind},
+    node::{TypeBind, ValueBind},
     source::ModuleKey,
     tree::Tree,
 };
@@ -10,7 +10,7 @@ use crate::{
     metadata::NodeMap,
     order::{NamespaceOrders, OrderEntry},
     surface::ModuleMembers,
-    symbol::{ModuleSym, ModuleTypeSym, TypeSym, ValueSym},
+    symbol::{ModuleSym, TypeSym, ValueSym},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,20 +36,17 @@ impl ModuleSyntax {
 pub struct ModuleOrders {
     pub values: Vec<OrderEntry<ValueSym, ValueBind>>,
     pub types: Vec<OrderEntry<TypeSym, TypeBind>>,
-    pub module_types: Vec<OrderEntry<ModuleTypeSym, ModuleTypeBind>>,
 }
 
 impl ModuleOrders {
     pub fn from_namespace_orders(
         values: &NamespaceOrders<ValueSym, ValueBind>,
         types: &NamespaceOrders<TypeSym, TypeBind>,
-        module_types: &NamespaceOrders<ModuleTypeSym, ModuleTypeBind>,
         module: ModuleSym,
     ) -> Self {
         Self {
             values: values.get(module).unwrap_or(&[]).to_vec(),
             types: types.get(module).unwrap_or(&[]).to_vec(),
-            module_types: module_types.get(module).unwrap_or(&[]).to_vec(),
         }
     }
 }

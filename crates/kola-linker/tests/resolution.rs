@@ -46,7 +46,7 @@ impl Example {
         let backend = ModuleName::new(names.intern("backend"));
         let backend_in = |tree| {
             let id = bound.module(tree).unwrap().declarations.modules[&backend].declaration;
-            literal(tree.site(bound.node(tree.site(id)).value.unwrap()))
+            literal(tree.site(bound.node(tree.site(id)).value))
         };
         let value = |tree, name| {
             let id = bound.module(tree).unwrap().declarations.values[&name].declaration;
@@ -275,58 +275,6 @@ fn unused_provider_still_checks_its_winners() {
     ));
 }
 
-/// An open library can publish a symbolic projection while still checking its contract reads.
-#[test]
-fn abstract_module_read_preserves_the_remaining_path() {
-    let (linker, scope, mut names) = fixture(
-        "{ module app = { module api : { module io : { n : Num } }, read = api::io::n }, main = 0 }",
-    );
-    let app = sibling(&linker, scope, ModuleName::new(names.intern("app")));
-    let receiver = linker.receiver_of(app).unwrap();
-    let read = AnyName::Value(ValueName::new(names.intern("read")));
-    let Some(Origin::Written(site)) = linker
-        .surface(receiver)
-        .unwrap()
-        .member(read)
-        .unwrap()
-        .winner
-    else {
-        panic!("expected written read");
-    };
-    let program = linker.resolve(scope.tree.file).unwrap();
-    let rows = program
-        .reads(
-            Definition {
-                origin: Origin::Written(site),
-                receiver,
-            },
-            Part::Implementation,
-        )
-        .unwrap();
-    let [
-        (
-            _,
-            Target::Projection {
-                receiver: source,
-                head,
-                remaining,
-            },
-        ),
-    ] = rows
-    else {
-        panic!("expected symbolic projection");
-    };
-    assert_eq!(*source, receiver);
-    assert_eq!(*head, ModuleName::new(names.intern("api")));
-    assert_eq!(
-        remaining,
-        &[
-            AnyName::Module(ModuleName::new(names.intern("io"))),
-            AnyName::Value(ValueName::new(names.intern("n"))),
-        ]
-    );
-}
-
 /// Only written parts have read entries, even when a part contains zero references.
 #[test]
 fn scheduled_origins_open_their_written_parts() {
@@ -412,17 +360,21 @@ fn imported_file_checks_unused_private_declarations() {
     assert_eq!(path, [definition, definition]);
 }
 
-/// Both the intermediate and final segments identify the outstanding key and the written use.
+/// Both missing intermediate and outstanding final segments identify the written use.
 #[test]
-fn qualified_reads_report_outstanding_segments() {
+fn qualified_reads_report_failed_segments() {
     let (linker, api, mut names) = fixture(
-        "{ module api = { module child : { n : Num }, ready = 1, required : Num },
-           via = api::child::n, direct = api::ready + api::required }",
+        "{ module api = { ready = 1, required : Num },
+           module caller = { via = api::child::n, direct = api::ready + api::required } }",
     );
     let receiver = linker.receiver_of(api).unwrap();
+    let caller = sibling(&linker, api, ModuleName::new(names.intern("caller")));
+    let Receiver::Literal(caller) = linker.receiver_of(caller).unwrap() else {
+        panic!("expected literal caller");
+    };
     let site_for = |name| {
-        let header = &linker.bound().module(api.tree).unwrap().declarations.values[&name];
-        api.tree.site(Bind::Value(header.declaration))
+        let header = &linker.bound().module(caller).unwrap().declarations.values[&name];
+        caller.site(Bind::Value(header.declaration))
     };
     let direct = site_for(ValueName::new(names.intern("direct")));
     let reads = &linker
@@ -434,9 +386,9 @@ fn qualified_reads_report_outstanding_segments() {
         panic!("expected two qualified reads")
     };
     assert_eq!(
-        linker.open(direct, Receiver::Literal(api.tree), Part::Implementation),
+        linker.open(direct, Receiver::Literal(caller), Part::Implementation),
         Err(LinkError::SelectsOutstanding {
-            at: At::Terminal(api.tree.site(*second)),
+            at: At::Terminal(caller.site(*second)),
             receiver,
             key: ValueName::new(names.intern("required")).into(),
         })
@@ -449,31 +401,17 @@ fn qualified_reads_report_outstanding_segments() {
         .unwrap()
         .implementation;
     let [ReferenceId::Value(id)] = reads.as_slice() else {
-        panic!("expected a qualified value")
+        panic!("expected a qualified value");
     };
-    let path = api
-        .tree
-        .site(linker.bound().node(api.tree.site(*id)).module_path.unwrap());
+    let path = caller.site(linker.bound().node(caller.site(*id)).module_path.unwrap());
     assert_eq!(
-        linker.open(via, Receiver::Literal(api.tree), Part::Implementation),
-        Err(LinkError::SelectsOutstanding {
+        linker.open(via, Receiver::Literal(caller), Part::Implementation),
+        Err(LinkError::SelectsMissing {
             at: At::Segment { path, index: 1 },
             receiver,
             key: ModuleName::new(names.intern("child")).into(),
         })
     );
-}
-
-/// A parent step cannot recover a lexical position after an abstract head.
-#[test]
-fn parent_of_abstract_module_reports_the_assumed_head() {
-    let (linker, expr, mut names) = fixture(
-        "{ module app = { module api : { module child : {} }, read = api::child::super::n } }",
-    );
-    let receiver = linker.receiver_of(expr).unwrap();
-    let head = ModuleName::new(names.intern("api"));
-    assert!(matches!(linker.resolve(expr.tree.file),
-        Err(error) if error == LinkError::ParentOfAssumption { receiver, head }));
 }
 
 /// Open library reads retain symbolic annotations, and lexical aliases print their receiver.
@@ -484,7 +422,7 @@ fn decorator_prints_symbolic_reads_and_operand_targets() {
     use kola_tree::print::{Decorators, TreePrinter};
 
     let (linker, scope, mut names) = fixture(
-        "{ module api = { required : Num, module backend : { read : Num },
+        "{ module api = { required : Num, module backend = { read : Num },
                           answer = required, project = backend::read },
            module alias = api }",
     );
@@ -495,7 +433,7 @@ fn decorator_prints_symbolic_reads_and_operand_targets() {
     let arena = Bump::new();
     for (name, expected) in [
         ("answer", "assumption required"),
-        ("project", "projection backend::read"),
+        ("project", "assumption read"),
     ] {
         let key = ValueName::new(names.intern(name)).into();
         let definition = program.winner(api, key).unwrap();

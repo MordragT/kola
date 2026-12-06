@@ -1,8 +1,8 @@
 //! Bind source occurrences while walking the lexical scopes of one module.
 
 use crate::{
-    BoundModuleType, BoundType, BoundValue, DeclarationReferences, Declarations, ModuleHead,
-    ReferenceId, Selection, SourceSite, TreeId, bindings::References,
+    BoundType, BoundValue, DeclarationReferences, Declarations, ModuleHead, ReferenceId, Selection,
+    SourceSite, TreeId, bindings::References,
 };
 use kola_builtins::{BuiltinType, find_builtin_id};
 use kola_collections::scope::LinearScope;
@@ -247,29 +247,6 @@ impl Visitor<Loc> for ModuleBinder<'_> {
         ControlFlow::Continue(())
     }
 
-    /// Bind an optionally qualified signature name in the module-type namespace.
-    fn visit_qualified_module_type(&mut self, id: Id<QualifiedModuleType>, tree: &Tree) -> Walk {
-        let sig = tree.get(id);
-        let name = *tree.get(sig.ty);
-
-        let binding = if let Some(path) = sig.path {
-            self.visit_module_path(path, tree)?;
-            BoundModuleType::Qualified(Selection { path, name })
-        } else if let Some(header) = self.headers[&self.tree_id.module].module_types.get(&name) {
-            match header.visibility {
-                Vis::Public => BoundModuleType::Public(name),
-                Vis::Private => BoundModuleType::Private(self.site(header.declaration)),
-            }
-        } else {
-            self.missing(*tree.get_span(sig.ty), "module type", name.0);
-            return ControlFlow::Continue(());
-        };
-
-        self.reads.push(ReferenceId::ModuleType(id));
-        self.references.set(id, binding);
-        ControlFlow::Continue(())
-    }
-
     /// Visit the annotation and initializer before introducing the let-bound name.
     fn visit_let_expr(&mut self, id: Id<LetExpr>, tree: &Tree) -> Walk {
         let bind = tree.get(id);
@@ -344,17 +321,10 @@ impl Visitor<Loc> for ModuleBinder<'_> {
         ControlFlow::Continue(())
     }
 
-    /// Keep the signature reads separate from the module operands.
+    /// Bind the module expression's operands.
     fn visit_module_bind(&mut self, id: Id<ModuleBind>, tree: &Tree) -> Walk {
-        let decl = tree.get(id);
-        if let Some(signature) = decl.ty {
-            self.visit_module_type(signature, tree)?;
-        }
-        let annotation = std::mem::take(&mut self.reads);
-        if let Some(expr) = decl.value {
-            self.visit_module_expr(expr, tree)?;
-        }
-        self.finish_declaration(Bind::Module(id), annotation);
+        self.walk_module_bind(id, tree)?;
+        self.finish_declaration(Bind::Module(id), Vec::new());
         ControlFlow::Continue(())
     }
 
@@ -362,13 +332,6 @@ impl Visitor<Loc> for ModuleBinder<'_> {
     fn visit_type_bind(&mut self, id: Id<TypeBind>, tree: &Tree) -> Walk {
         self.walk_type_bind(id, tree)?;
         self.finish_declaration(Bind::Type(id), Vec::new());
-        ControlFlow::Continue(())
-    }
-
-    /// Bind the signature that defines a module type.
-    fn visit_module_type_bind(&mut self, id: Id<ModuleTypeBind>, tree: &Tree) -> Walk {
-        self.walk_module_type_bind(id, tree)?;
-        self.finish_declaration(Bind::ModuleType(id), Vec::new());
         ControlFlow::Continue(())
     }
 

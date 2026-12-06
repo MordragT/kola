@@ -126,14 +126,6 @@ pub enum BoundType {
     Qualified(Selection<TypeName>),
 }
 
-/// Source binding of a named module signature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BoundModuleType {
-    Private(SourceSite<ModuleTypeBind>),
-    Public(ModuleTypeName),
-    Qualified(Selection<ModuleTypeName>),
-}
-
 /// Whether the source declaration supplies a definition or introduces a requirement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeclarationForm {
@@ -142,7 +134,7 @@ pub enum DeclarationForm {
 }
 
 impl DeclarationForm {
-    /// Value and module declarations may omit their body to introduce a requirement.
+    /// Value declarations may omit their body to introduce a requirement.
     fn from_body<T>(body: Option<Id<T>>) -> Self {
         match body {
             Some(_) => Self::Definition,
@@ -178,16 +170,14 @@ pub struct Declarations {
     pub values: BTreeMap<ValueName, Header<Id<ValueBind>>>,
     pub types: BTreeMap<TypeName, Header<Id<TypeBind>>>,
     pub modules: BTreeMap<ModuleName, Header<Id<ModuleBind>>>,
-    pub module_types: BTreeMap<ModuleTypeName, Header<Id<ModuleTypeBind>>>,
 }
 
 impl Declarations {
-    /// Borrow the typed maps and yield their headers across all four namespaces.
+    /// Borrow the typed maps and yield their headers across the three declaration namespaces.
     pub fn iter(&self) -> impl Iterator<Item = (AnyName, Header<Bind>)> + '_ {
         Self::entries(&self.values)
             .chain(Self::entries(&self.types))
             .chain(Self::entries(&self.modules))
-            .chain(Self::entries(&self.module_types))
     }
 
     /// Convert one namespace at a time as the caller requests headers.
@@ -241,18 +231,6 @@ impl Declarations {
                         id,
                         decl.name,
                         decl.vis,
-                        DeclarationForm::from_body(decl.value),
-                        tree,
-                        report,
-                    );
-                }
-                Bind::ModuleType(id) => {
-                    let decl = tree.get(id);
-                    Self::insert(
-                        &mut headers.module_types,
-                        id,
-                        decl.name,
-                        decl.vis,
                         DeclarationForm::Definition,
                         tree,
                         report,
@@ -302,7 +280,6 @@ impl Declarations {
 pub enum ReferenceId {
     Value(Id<QualifiedExpr>),
     Type(Id<QualifiedType>),
-    ModuleType(Id<QualifiedModuleType>),
     Operand(Id<ModuleExpr>),
 }
 
@@ -324,8 +301,6 @@ pub struct References {
     values: MaybeVec<QualifiedExpr, BoundValue>,
     #[relation]
     types: MaybeVec<QualifiedType, BoundType>,
-    #[relation]
-    module_types: MaybeVec<QualifiedModuleType, BoundModuleType>,
     #[relation]
     paths: MaybeVec<ModulePath, ModuleHead>,
     #[relation]
@@ -368,11 +343,6 @@ impl ModuleBindings {
 
     /// Read the binding for a type occurrence in this tree.
     pub fn type_reference(&self, id: Id<QualifiedType>) -> Option<&BoundType> {
-        self.references.get_opt(id)
-    }
-
-    /// Read the binding of a named signature.
-    pub fn module_type_reference(&self, id: Id<QualifiedModuleType>) -> Option<&BoundModuleType> {
         self.references.get_opt(id)
     }
 
