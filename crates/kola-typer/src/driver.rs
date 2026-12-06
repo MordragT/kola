@@ -65,12 +65,9 @@ pub fn type_check(
     lexicon: &BuiltinLexicon,
     report: &mut Report,
 ) -> TypedProgram {
-    let entry = str_interner
-        .lookup("main")
-        .and_then(|name| program.winner(program.entry, node::ValueName::new(name).into()));
     let mut checker = ProgramTyper {
         program,
-        entry,
+        entry: program.entry_definition(),
         results: TypedProgram::default(),
         class_env: TypeClassEnv::new(),
         str_interner,
@@ -92,6 +89,14 @@ struct ProgramTyper<'a> {
     report: &'a mut Report,
 }
 
+/// A retained value annotation and its contextual definition.
+struct ValueContract {
+    definition: Definition,
+    binding: Id<node::ValueBind>,
+    annotation: Id<node::TypeScheme>,
+    loc: Loc,
+}
+
 impl ProgramTyper<'_> {
     /// Prepare aliases and assumptions before checking bodies, then validate provisions.
     fn check(&mut self) -> Option<()> {
@@ -109,17 +114,14 @@ impl ProgramTyper<'_> {
         self.check_value_provisions()
     }
 
-    /// Keep type aliases and type forwarders in the first pass, still in dependency order.
+    /// Keep type aliases in the first pass, still in dependency order.
     fn is_type(definition: Definition) -> bool {
         matches!(
             definition.origin,
             Origin::Written(DeclarationSite {
                 node: node::Bind::Type(_),
                 ..
-            }) | Origin::Forwarded {
-                key: node::AnyName::Type(_),
-                ..
-            }
+            })
         )
     }
 
@@ -127,18 +129,20 @@ impl ProgramTyper<'_> {
     fn check_definition(&mut self, definition: Definition) -> Option<()> {
         let site = match definition.origin {
             Origin::Written(site) => site,
-            Origin::MergedModule(_) => return Some(()),
+            Origin::MergedModule(_) => unreachable!("generated modules have no definition to type"),
             Origin::Forwarded { provider, key } => {
                 let target = self.program.linker.forward_target(provider, key);
-                if let Some(scheme) = self.results.scheme(target).cloned() {
-                    self.results.schemes.insert(definition, scheme);
-                }
+                let scheme = self
+                    .results
+                    .scheme(target)
+                    .expect("forwarder provider was typed in dependency order")
+                    .clone();
+                self.results.schemes.insert(definition, scheme);
                 return Some(());
             }
         };
-        let tree = self.program.bound().tree(site.tree);
         let (nodes, scheme) = match site.node {
-            node::Bind::Value(id) if tree.get(id).value.is_some() => {
+            node::Bind::Value(id) if self.program.has_part(definition, Part::Implementation) => {
                 let mut nodes = self.infer(definition, id)?;
                 let inferred = nodes.get_unchecked_mut::<_, PolyType>(id);
                 *inferred = inferred
@@ -156,6 +160,7 @@ impl ProgramTyper<'_> {
             }
             node::Bind::Module(_) => return Some(()),
             node::Bind::Value(id) => {
+                let tree = self.program.bound().tree(site.tree);
                 self.report.add_diagnostic(Diagnostic::error(
                     *tree.get_span(id),
                     "Value obligation has no checked contract",
@@ -223,16 +228,13 @@ impl ProgramTyper<'_> {
 
     /// Interpret every value contract in its effective receiver and combine agreeing promises.
     fn prepare_assumptions(&mut self) -> Option<()> {
-        for root in self.program.checked_members() {
-            if !matches!(root.key, node::AnyName::Value(_)) {
-                continue;
-            }
-            let member = self.program.member(root).expect("checked member exists");
+        for (root, winner, sites) in self.program.checked_value_contracts() {
             let mut first: Option<(MonoType, Loc)> = None;
-            for &site in &member.obligations {
-                let (scheme, nodes, loc) = self.infer_contract(site, root.receiver)?;
+            for &site in sites {
+                let contract = self.value_contract(site, root.receiver);
+                let (scheme, nodes) = self.infer_contract(&contract)?;
                 if let Some((expected, earlier)) = &first {
-                    self.require_instance(&scheme, expected, loc)
+                    self.require_instance(&scheme, expected, contract.loc)
                         .map_err(|error| {
                             self.report.add_diagnostic(
                                 error
@@ -242,16 +244,12 @@ impl ProgramTyper<'_> {
                         })
                         .ok()?;
                 } else {
-                    first = Some((scheme.ty.clone(), loc));
+                    first = Some((scheme.ty.clone(), contract.loc));
                 }
-                let definition = Definition {
-                    origin: Origin::Written(site),
-                    receiver: root.receiver,
-                };
-                self.results.schemes.insert(definition, scheme);
-                self.results.nodes.insert(definition, nodes);
+                self.results.schemes.insert(contract.definition, scheme);
+                self.results.nodes.insert(contract.definition, nodes);
             }
-            if member.winner.is_none()
+            if winner.is_none()
                 && let Some((assumption, _)) = first
             {
                 self.results.assumptions.insert(root, assumption);
@@ -260,76 +258,65 @@ impl ProgramTyper<'_> {
         Some(())
     }
 
-    /// Check the annotation of a public value requirement and require a closed monotype.
-    fn infer_contract(
-        &mut self,
-        site: DeclarationSite,
-        receiver: Receiver,
-    ) -> Option<(PolyType, TypedNodes, Loc)> {
-        let node::Bind::Value(id) = site.node else {
+    /// Find a retained obligation's annotation and source location.
+    fn value_contract(&self, site: DeclarationSite, receiver: Receiver) -> ValueContract {
+        let node::Bind::Value(binding) = site.node else {
             unreachable!("a value obligation comes from a value binding");
         };
         let tree = self.program.bound().tree(site.tree);
         let annotation = tree
-            .get(id)
+            .get(binding)
             .ty_scheme
             .expect("a value requirement has an annotation");
-        let loc = *tree.get_span(annotation);
-        let definition = Definition {
-            origin: Origin::Written(site),
-            receiver,
-        };
-        let mut nodes = self.infer(definition, annotation)?;
-        let scheme: PolyType = nodes.get_unchecked(annotation).clone();
+        ValueContract {
+            definition: Definition {
+                origin: Origin::Written(site),
+                receiver,
+            },
+            binding,
+            annotation,
+            loc: *tree.get_span(annotation),
+        }
+    }
+
+    /// Check the annotation of a public value requirement and require a closed monotype.
+    fn infer_contract(&mut self, contract: &ValueContract) -> Option<(PolyType, TypedNodes)> {
+        let mut nodes = self.infer(contract.definition, contract.annotation)?;
+        let scheme: PolyType = nodes.get_unchecked(contract.annotation).clone();
         if !scheme.forall.is_empty() || !scheme.free_vars().is_empty() {
             self.report.add_diagnostic(Diagnostic::error(
-                loc,
+                contract.loc,
                 "Value contracts must be closed monotypes in this typing pass",
             ));
             return None;
         }
         if let Err(error) = scheme.ty.check_kind(Kind::Type) {
             self.report
-                .add_diagnostic(Diagnostic::error(loc, error.to_string()));
+                .add_diagnostic(Diagnostic::error(contract.loc, error.to_string()));
             return None;
         }
-        nodes.set(id, scheme.clone());
-        Some((scheme, nodes, loc))
+        nodes.set(contract.binding, scheme.clone());
+        Some((scheme, nodes))
     }
 
     /// Validate every retained contract, including those on unused or forwarded winners.
     fn check_value_provisions(&mut self) -> Option<()> {
-        for root in self.program.checked_members() {
-            if !matches!(root.key, node::AnyName::Value(_)) {
-                continue;
-            }
-            let member = self.program.member(root).expect("checked member exists");
-            let Some(winner) = self.program.winner(root.receiver, root.key) else {
+        for (root, winner, sites) in self.program.checked_value_contracts() {
+            let Some(winner) = winner else {
                 continue;
             };
             let scheme = self
                 .results
                 .scheme(winner)
                 .expect("checked value winner has a scheme");
-            for &site in &member.obligations {
-                let contract = Definition {
-                    origin: Origin::Written(site),
-                    receiver: root.receiver,
-                };
+            for &site in sites {
+                let contract = self.value_contract(site, root.receiver);
                 let expected = &self
                     .results
-                    .scheme(contract)
+                    .scheme(contract.definition)
                     .expect("retained contract was checked")
                     .ty;
-                let node::Bind::Value(id) = site.node else {
-                    unreachable!("a value obligation comes from a value binding");
-                };
-                let tree = self.program.bound().tree(site.tree);
-                let loc = *tree.get_span(
-                    tree.get(id)
-                        .ty_scheme
-                        .expect("an obligation has an annotation"),
-                );
+                let loc = contract.loc;
                 if let Err(error) = self.require_instance(scheme, expected, loc) {
                     let mut error = error
                         .with_note("The winning value does not satisfy this retained contract");

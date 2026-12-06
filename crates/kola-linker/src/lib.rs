@@ -27,6 +27,8 @@ pub use open::{Definition, Part, Target};
 pub use receiver::{At, ExprSite, ModuleMember, Receiver, Root};
 pub use surface::{Member, Origin, Surface};
 
+use std::collections::BTreeSet;
+
 use checking::{Checked, Checking};
 use kola_binder::{BoundProgram, DeclarationSite, ReferenceId, SourceSite};
 use kola_span::SourceId;
@@ -168,6 +170,12 @@ impl Linker {
         Some(Definition { origin, receiver })
     }
 
+    /// Find the public entry-point member and its winner in the requested file.
+    fn entry_member(&self, entry: Receiver) -> Option<(Root, Definition)> {
+        let root = Root::new(entry, self.bound.main_name()?);
+        Some((root, self.winner(root.receiver, root.key)?))
+    }
+
     /// A checked forwarder always names a public winner in its saved provider receiver.
     pub fn forward_target(&self, provider: Receiver, key: AnyName) -> Definition {
         self.winner(provider, key)
@@ -212,6 +220,13 @@ pub struct ResolvedProgram {
 }
 
 impl ResolvedProgram {
+    /// The entry file's public `main` definition, when present.
+    pub fn entry_definition(&self) -> Option<Definition> {
+        self.linker
+            .entry_member(self.entry)
+            .map(|(_, winner)| winner)
+    }
+
     /// Iterate over public members whose winner and contracts were scheduled for checking.
     pub fn checked_members(&self) -> impl Iterator<Item = Root> + '_ {
         self.checked.members.iter().copied()
@@ -220,6 +235,26 @@ impl ResolvedProgram {
     /// Inspect a member's winner and retained contract sites in the given receiver.
     pub fn member(&self, root: Root) -> Option<&Member> {
         self.linker.surface(root.receiver)?.member(root.key)
+    }
+
+    /// Iterate over checked public values with retained contracts.
+    /// Each item includes the member, its optional winner, and its contract sites.
+    pub fn checked_value_contracts(
+        &self,
+    ) -> impl Iterator<Item = (Root, Option<Definition>, &BTreeSet<DeclarationSite>)> + '_ {
+        self.checked_members()
+            .filter(|root| matches!(root.key, AnyName::Value(_)))
+            .filter_map(|root| {
+                let member = self.member(root).expect("checked member exists");
+                if member.obligations.is_empty() {
+                    return None;
+                }
+                let winner = member.winner.map(|origin| Definition {
+                    origin,
+                    receiver: root.receiver,
+                });
+                Some((root, winner, &member.obligations))
+            })
     }
 
     /// Iterate over contextual definitions and retained contracts in dependency-first order.
@@ -239,6 +274,11 @@ impl ResolvedProgram {
             .reads
             .get(&(site, definition.receiver, part))
             .map(Vec::as_slice)
+    }
+
+    /// Whether this written part was prepared, including parts with zero references.
+    pub fn has_part(&self, definition: Definition, part: Part) -> bool {
+        self.reads(definition, part).is_some()
     }
 
     /// Access the original syntax and lexical bindings.

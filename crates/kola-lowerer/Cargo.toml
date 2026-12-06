@@ -6,13 +6,15 @@ edition = "2024"
 [dependencies]
 kola-ir.workspace = true
 kola-tree.workspace = true
-kola-resolver.workspace = true
-kola-print.workspace = true
-kola-interner.workspace = true
-log.workspace = true
+kola-binder.workspace = true
+kola-linker.workspace = true
 
 [dev-dependencies]
 kola-builtins.workspace = true
 kola-runtime.workspace = true
 kola-machine.workspace = true
 kola-interner.workspace = true
+kola-syntax.workspace = true
+kola-span.workspace = true
+kola-typer.workspace = true
+camino.workspace = true

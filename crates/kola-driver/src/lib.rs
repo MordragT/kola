@@ -1,17 +1,17 @@
-use std::sync::Arc;
+use std::{io, sync::Arc};
 
 use camino::Utf8Path;
+use kola_binder::{Binder, print::BindingDecorator};
 use kola_builtins::BuiltinLexicon;
-use std::io;
 
 use kola_interner::StrInterner;
 use kola_ir::print::render_ir;
+use kola_linker::{Linker, Origin, ResolvedProgram, print::LinkDecorator};
 use kola_lowerer::module::{Program, lower};
 use kola_machine::machine::{Ctx, Machine};
 use kola_print::{PrintOptions, prelude::*};
-use kola_resolver::{prelude::*, print::ResolutionDecorator};
 use kola_runtime::heap::Heap;
-use kola_span::{Issue, Report, SourceManager, io::FileSystem};
+use kola_span::{Issue, Report, SourceId, SourceManager, io::FileSystem};
 use kola_syntax::{
     lexer::{TokenOutput, tokenize},
     parser::{ParseInput, ParseOutput, parse},
@@ -22,7 +22,7 @@ use kola_tree::{
     source::TreeMap,
 };
 use kola_typer::{
-    driver::{TypeCheckOutput, type_check},
+    driver::{TypedProgram, type_check},
     print::TypeDecorator,
 };
 
@@ -34,6 +34,13 @@ pub struct Driver {
     str_interner: StrInterner,
     lexicon: BuiltinLexicon,
     print_options: PrintOptions,
+}
+
+/// Parsed source trees and the entry file, when parsing completed successfully.
+struct Parsed {
+    trees: TreeMap,
+    sources: SourceManager,
+    entry: Option<SourceId>,
 }
 
 impl Driver {
@@ -52,20 +59,18 @@ impl Driver {
 
     #[inline]
     pub fn parse(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<(TreeMap, SourceManager)> {
-        self._parse(path, true)
+        let parsed = self.parse_files(path.as_ref(), true)?;
+        Ok((parsed.trees, parsed.sources))
     }
 
-    fn _parse(
-        &mut self,
-        path: impl AsRef<Utf8Path>,
-        print: bool,
-    ) -> io::Result<(TreeMap, SourceManager)> {
+    /// Read and parse the entry file and its imports.
+    fn parse_files(&mut self, path: &Utf8Path, print: bool) -> io::Result<Parsed> {
         let mut report = Report::new();
         let mut source_manager = SourceManager::new(Arc::clone(&self.io));
 
-        let path = path.as_ref().canonicalize_utf8()?;
+        let path = path.canonicalize_utf8()?;
 
-        let TokenOutput { token_map, .. } = tokenize(&mut source_manager, &path, &mut report);
+        let TokenOutput { root_id, token_map } = tokenize(&mut source_manager, &path, &mut report);
 
         if print {
             for tokens in token_map.values() {
@@ -75,6 +80,15 @@ impl Driver {
         }
 
         let mut tree_map = TreeMap::new();
+        let mut entry = Some(root_id);
+        if !report.is_empty() {
+            report.eprint(&source_manager)?;
+            return Ok(Parsed {
+                trees: tree_map,
+                sources: source_manager,
+                entry: None,
+            });
+        }
 
         for (source_id, tokens) in token_map {
             let ParseOutput {
@@ -98,6 +112,7 @@ impl Driver {
 
             if !report.is_empty() {
                 report.eprint(&source_manager)?;
+                entry = None;
                 break;
             }
 
@@ -107,191 +122,163 @@ impl Driver {
                     "Warning:".bold().yellow(),
                 );
                 recovered.eprint(&source_manager)?;
+                entry = None;
                 break;
             }
         }
 
-        Ok((tree_map, source_manager))
+        Ok(Parsed {
+            trees: tree_map,
+            sources: source_manager,
+            entry,
+        })
     }
 
-    #[inline]
-    pub fn resolve(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<Db>> {
-        self._resolve(path, true)
-    }
-
-    fn _resolve(&mut self, path: impl AsRef<Utf8Path>, print: bool) -> io::Result<Option<Db>> {
-        let mut report = Report::new();
-
-        let (tree_map, source_manager) = self._parse(path.as_ref(), false)?;
-
-        let db = resolve(
-            source_manager,
-            tree_map,
-            &self.arena,
-            &mut self.str_interner,
-            &mut report,
-            self.print_options,
-        )?;
-
-        if !report.is_empty() {
-            report.eprint(db.sources())?;
-            return Ok(None);
-        }
-
-        if print {
-            // TODO provide a way to filter or select specific modules to print
-            for view in db.all_modules() {
-                if view.is_composed() {
-                    continue;
-                }
-
-                let resolution_decorator = ResolutionDecorator(view.nodes());
-                let decorators = Decorators::new().with(&resolution_decorator);
-
-                let source_id = view.loc().path;
-                let tree = view.tree().expect("source module has no tree");
-
-                let tree_printer = TreePrinter::new(tree, &self.str_interner, decorators, false);
-
-                println!(
-                    "{} SourceId {}, ModuleSym {}\n{}",
-                    "Resolved Abstract Syntax Tree".bold().bright_white(),
-                    source_id,
-                    view.sym(),
-                    tree_printer.render(&tree.root_id(), self.print_options, &self.arena)
-                );
-            }
-
-            println!(
-                "{} Module Graph:\n{}",
-                "Module Graph".bold().bright_white(),
-                db.module_graph.to_dot()
-            );
-        }
-
-        Ok(Some(db))
-    }
-
-    pub fn type_check(
-        &mut self,
-        path: impl AsRef<Utf8Path>,
-    ) -> io::Result<Option<TypeCheckOutput>> {
-        let Some(db) = self._resolve(path, false)? else {
+    /// Bind and link a project and print its contextual declarations.
+    pub fn resolve(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<ResolvedProgram>> {
+        let Some((program, _)) = self.link_files(path.as_ref())? else {
             return Ok(None);
         };
-
-        self._type_check(&db, true)
-    }
-
-    pub fn _type_check(&mut self, db: &Db, print: bool) -> io::Result<Option<TypeCheckOutput>> {
-        let mut report = Report::new();
-
-        let type_check_output = type_check(
-            &db,
-            &self.arena,
-            &mut self.str_interner,
-            &self.lexicon,
-            &mut report,
-            self.print_options,
-        );
-
-        let TypeCheckOutput {
-            typed_program, ..
-        } = &type_check_output;
-
-        if print {
-            for view in db.all_modules() {
-                if view.is_composed() {
-                    continue;
-                }
-
-                let Some(annots) = typed_program.get(&view.sym()) else {
-                    continue;
-                };
-
-                let resolution_decorator = ResolutionDecorator(view.nodes());
-                let type_decorator = TypeDecorator(annots);
-                let decorators = Decorators::new()
-                    .with(&resolution_decorator)
-                    .with(&type_decorator);
-
-                let source_id = view.loc().path;
-                let tree = view.tree().expect("source module has no tree");
-
-                let tree_printer = TreePrinter::new(tree, &self.str_interner, decorators, false);
-
-                println!(
-                    "{} SourceId {}, ModuleSym {}\n{}",
-                    "Typed Abstract Syntax Tree".bold().bright_white(),
-                    source_id,
-                    view.sym(),
-                    tree_printer.render(&tree.root_id(), self.print_options, &self.arena)
-                );
-            }
-        }
-
-        if !report.is_empty() {
-            report.eprint(&db.source_manager)?;
-            return Ok(None);
-        }
-
-        Ok(Some(type_check_output))
-    }
-
-    pub fn compile(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<Program>> {
-        let Some(db) = self._resolve(path, false)? else {
-            return Ok(None);
-        };
-
-        self._compile(&db, true)
-    }
-
-    fn _compile(&mut self, db: &Db, print: bool) -> io::Result<Option<Program>> {
-        let mut report = Report::new();
-
-        // TODO entry points should return locs for better error reporting
-        let &[entry_point] = db.entry_points.as_slice() else {
-            report.add_issue(
-                Issue::error("No entry point, or multiple entry points defined.", 0)
-                    .with_help("Ensure that exactly one entry point is defined."),
-            );
-            report.eprint(&db.source_manager)?;
-            return Ok(None);
-        };
-
-        let program = lower(
-            entry_point,
-            &db,
-            &self.arena,
-            &self.str_interner,
-            self.print_options,
-        );
-
-        let Program { ir, .. } = &program;
-
-        if print {
-            println!(
-                "{}\n{}",
-                "Intermediate Representation".bold().bright_white(),
-                render_ir(&ir, &self.arena, &self.str_interner, self.print_options)
-            );
-        }
-
+        self.print_declarations(&program, None);
         Ok(Some(program))
     }
 
+    /// Keep the source manager available for diagnostics from subsequent stages.
+    fn link_files(
+        &mut self,
+        path: &Utf8Path,
+    ) -> io::Result<Option<(ResolvedProgram, SourceManager)>> {
+        let Parsed {
+            trees,
+            sources,
+            entry,
+        } = self.parse_files(path, false)?;
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        let bound = match Binder::new(trees, &self.str_interner).bind() {
+            Ok(bound) => bound,
+            Err(report) => {
+                report.eprint(&sources)?;
+                return Ok(None);
+            }
+        };
+        match Linker::new(bound).and_then(|linker| linker.resolve(entry)) {
+            Ok(program) => Ok(Some((program, sources))),
+            Err(error) => {
+                let mut report = Report::new();
+                report.add_issue(Issue::error(format!("Linking failed: {error:?}"), 0));
+                report.eprint(&sources)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Print each declaration in the receiver where its references were opened.
+    fn print_declarations(&self, program: &ResolvedProgram, typed: Option<&TypedProgram>) {
+        for definition in program.definitions() {
+            let Origin::Written(site) = definition.origin else {
+                continue;
+            };
+            let bound = program.bound();
+            let bindings = bound
+                .module(site.tree)
+                .expect("a written declaration was bound");
+            let binding = BindingDecorator(bindings);
+            let linked = LinkDecorator::new(program, definition, &self.str_interner);
+            let mut decorators = Decorators::new().with(&binding).with(&linked);
+            let types = typed
+                .and_then(|typed| typed.nodes(definition))
+                .map(TypeDecorator);
+            if let Some(types) = &types {
+                decorators = decorators.with(types);
+            }
+            let printer =
+                TreePrinter::new(bound.tree(site.tree), &self.str_interner, decorators, false);
+            println!(
+                "\n{} {:?}\n{}",
+                if types.is_some() {
+                    "Typed declaration"
+                } else {
+                    "Linked declaration"
+                },
+                definition.receiver,
+                printer.render(&site.node, self.print_options, &self.arena),
+            );
+        }
+    }
+
+    /// Type-check a linked program and print each contextual declaration.
+    pub fn type_check(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<TypedProgram>> {
+        let Some((program, sources)) = self.link_files(path.as_ref())? else {
+            return Ok(None);
+        };
+        let Some(typed) = self.check_program(&program, &sources)? else {
+            return Ok(None);
+        };
+        self.print_declarations(&program, Some(&typed));
+        Ok(Some(typed))
+    }
+
+    /// Return typing results only when checking completed without diagnostics.
+    fn check_program(
+        &mut self,
+        program: &ResolvedProgram,
+        sources: &SourceManager,
+    ) -> io::Result<Option<TypedProgram>> {
+        let mut report = Report::new();
+        let typed = type_check(program, &mut self.str_interner, &self.lexicon, &mut report);
+        if !report.is_empty() {
+            report.eprint(sources)?;
+            return Ok(None);
+        }
+        Ok(Some(typed))
+    }
+
+    /// Compile a checked entry point and print the resulting IR.
+    pub fn compile(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<Program>> {
+        let Some(program) = self.compile_files(path.as_ref())? else {
+            return Ok(None);
+        };
+        println!(
+            "{}\n{}",
+            "Intermediate Representation".bold().bright_white(),
+            render_ir(
+                &program.ir,
+                &self.arena,
+                &self.str_interner,
+                self.print_options
+            )
+        );
+        Ok(Some(program))
+    }
+
+    /// Use the same linked program for checking and lowering.
+    fn compile_files(&mut self, path: &Utf8Path) -> io::Result<Option<Program>> {
+        let Some((program, sources)) = self.link_files(path)? else {
+            return Ok(None);
+        };
+        if self.check_program(&program, &sources)?.is_none() {
+            return Ok(None);
+        }
+        match lower(&program) {
+            Some(program) => Ok(Some(program)),
+            None => {
+                let mut report = Report::new();
+                report.add_issue(Issue::error(
+                    "The entry file needs a public main definition",
+                    0,
+                ));
+                report.eprint(&sources)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Compile and evaluate the public entry point.
     pub fn run(mut self, path: impl AsRef<Utf8Path>) -> io::Result<()> {
         let path = path.as_ref().canonicalize_utf8()?;
-
-        let Some(db) = self._resolve(&path, false)? else {
-            return Ok(());
-        };
-
-        let Some(_) = self._type_check(&db, false)? else {
-            return Ok(());
-        };
-
-        let Some(Program { ir, .. }) = self._compile(&db, false)? else {
+        let Some(Program { ir }) = self.compile_files(&path)? else {
             return Ok(());
         };
 

@@ -1,59 +1,143 @@
-use std::ops::ControlFlow;
+use std::{collections::BTreeMap, ops::ControlFlow};
 
+use kola_binder::{BoundType, BoundValue, ModuleBindings, ReferenceId};
 use kola_ir::prelude::{Id as InstrId, instr as ir, *};
-use kola_resolver::{
-    metadata::{NodeMap, ResolvedModule, ResolvedType, ResolvedValue},
-    symbol::{Sym, ValueSym},
-};
-use kola_tree::{
-    node::Namespace,
-    prelude::{Id as TreeId, *},
-};
+use kola_linker::{Definition, Target};
+use kola_tree::prelude::{Id as TreeId, *};
+
+/// Allocates symbols from a single namespace for a lowered program.
+#[derive(Debug, Default)]
+pub(crate) struct Symbols {
+    next: u32,
+    definitions: BTreeMap<Definition, ir::Symbol>,
+}
+
+impl Symbols {
+    /// Allocate a symbol for a local binding, a temporary, or a contextual definition.
+    fn fresh(&mut self) -> ir::Symbol {
+        self.next = self.next.checked_add(1).expect("IR symbol space exhausted");
+        ir::Symbol::new(self.next)
+    }
+
+    /// Reuse the symbol for this definition and its receiver.
+    pub(crate) fn definition(&mut self, definition: Definition) -> ir::Symbol {
+        if let Some(&symbol) = self.definitions.get(&definition) {
+            return symbol;
+        }
+        let symbol = self.fresh();
+        self.definitions.insert(definition, symbol);
+        symbol
+    }
+}
+
+/// The lexical bindings and prepared reads for one written body.
+#[derive(Debug)]
+pub(crate) struct Inputs<'a> {
+    bindings: &'a ModuleBindings,
+    reads: BTreeMap<ReferenceId, &'a Target>,
+    locals: BTreeMap<TreeId<node::ValueName>, ir::Symbol>,
+    type_parameters: BTreeMap<TreeId<node::TypeVarBind>, ir::Symbol>,
+    symbols: &'a mut Symbols,
+}
+
+impl<'a> Inputs<'a> {
+    pub(crate) fn new(
+        bindings: &'a ModuleBindings,
+        reads: &'a [(ReferenceId, Target)],
+        symbols: &'a mut Symbols,
+    ) -> Self {
+        Self {
+            bindings,
+            reads: reads.iter().map(|(id, target)| (*id, target)).collect(),
+            locals: BTreeMap::new(),
+            type_parameters: BTreeMap::new(),
+            symbols,
+        }
+    }
+
+    /// Resolve a binder's introducing name token to an IR symbol for this body.
+    fn local(&mut self, name: TreeId<node::ValueName>) -> ir::Symbol {
+        *self
+            .locals
+            .entry(name)
+            .or_insert_with(|| self.symbols.fresh())
+    }
+
+    /// Get the contextual definition named by a prepared reference in an executable body.
+    fn target(&self, id: ReferenceId) -> Definition {
+        let Target::Definition(definition) = self.reads[&id] else {
+            unreachable!("a reachable runtime reference must have a concrete definition");
+        };
+        *definition
+    }
+
+    /// Lower a value read to the atom identified by lexical binding or linking.
+    fn value(&mut self, id: TreeId<node::QualifiedExpr>) -> ir::Atom {
+        match *self
+            .bindings
+            .value_reference(id)
+            .expect("value occurrence is bound")
+        {
+            BoundValue::Local(site) => ir::Atom::Symbol(self.local(site.node)),
+            BoundValue::Builtin(builtin) => ir::Atom::Builtin(builtin),
+            BoundValue::Public(_) | BoundValue::Private(_) | BoundValue::Qualified(_) => {
+                let definition = self.target(ReferenceId::Value(id));
+                ir::Atom::Symbol(self.symbols.definition(definition))
+            }
+        }
+    }
+
+    /// Preserve the IR's opaque witness identity for a type reference.
+    fn witness(&mut self, id: TreeId<node::QualifiedType>) -> ir::Atom {
+        let symbol = match *self
+            .bindings
+            .type_reference(id)
+            .expect("type occurrence is bound")
+        {
+            BoundType::Builtin(builtin) => return ir::Atom::BuiltinWitness(builtin),
+            BoundType::Local(site) => *self
+                .type_parameters
+                .entry(site.node)
+                .or_insert_with(|| self.symbols.fresh()),
+            BoundType::Public(_) | BoundType::Private(_) | BoundType::Qualified(_) => {
+                let definition = self.target(ReferenceId::Type(id));
+                self.symbols.definition(definition)
+            }
+        };
+        ir::Atom::Witness(ir::Witness(symbol))
+    }
+}
 
 // https://matt.might.net/articles/cps-conversion/
 
 #[derive(Debug)]
-pub struct Normalizer<'a, Node> {
+pub(crate) struct Normalizer<'a, 'p, Node> {
     root_id: TreeId<Node>,
     next: InstrId<ir::Expr>,
     hole: ir::Symbol,
-    nodes: &'a NodeMap,
+    inputs: &'a mut Inputs<'p>,
     builder: &'a mut IrBuilder,
 }
 
-impl<'a, Node> Normalizer<'a, Node> {
-    pub fn new(
+impl<'a, 'p, Node> Normalizer<'a, 'p, Node> {
+    pub(crate) fn new(
         root_id: TreeId<Node>,
         next: InstrId<ir::Expr>,
         hole: ir::Symbol,
-        nodes: &'a NodeMap,
+        inputs: &'a mut Inputs<'p>,
         builder: &'a mut IrBuilder,
     ) -> Self {
         Self {
             root_id,
             next,
             hole,
-            nodes,
+            inputs,
             builder,
         }
     }
 
-    pub fn next_symbol() -> ir::Symbol {
-        let sym = ValueSym::new();
-        let symbol = ir::Symbol::new(sym.id());
-        symbol
-    }
-
-    pub fn symbol_of<T: 'static, N: Namespace + 'static>(&self, id: TreeId<T>) -> ir::Symbol
-    where
-        NodeMap: PartialRelation<T, Sym<N>>,
-    {
-        let sym: &Sym<N> = self.nodes.get_unchecked(id);
-        ir::Symbol::new(sym.id())
-    }
-
     /// emit(atom) ~= let self.hole = atom; self.next
-    pub fn emit(&mut self, atom: InstrId<ir::Atom>) {
+    fn emit(&mut self, atom: InstrId<ir::Atom>) {
         let next = ir::Expr::Let(ir::LetExpr {
             bind: self.hole,
             value: atom,
@@ -69,7 +153,7 @@ impl<'a, Node> Normalizer<'a, Node> {
         F: FnOnce(&mut Self, &Tree<M>) -> ControlFlow<!>,
     {
         // Create fresh symbols for the nested context
-        let fresh_hole = Self::next_symbol();
+        let fresh_hole = self.inputs.symbols.fresh();
         let fresh_arg = self.builder.add(ir::Atom::Symbol(fresh_hole));
         let fresh_ret = self
             .builder
@@ -94,7 +178,7 @@ impl<'a, Node> Normalizer<'a, Node> {
         result
     }
 
-    pub fn run<M: 'static>(mut self, tree: &Tree<M>) -> InstrId<ir::Expr>
+    pub(crate) fn run<M: 'static>(mut self, tree: &Tree<M>) -> InstrId<ir::Expr>
     where
         TreeId<Node>: Visitable<M>,
     {
@@ -121,7 +205,7 @@ impl<'a, Node> Normalizer<'a, Node> {
     }
 }
 
-impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
+impl<Node, M: 'static> Visitor<M> for Normalizer<'_, '_, Node> {
     type BreakValue = !;
 
     fn visit_literal_expr(
@@ -147,38 +231,8 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         id: TreeId<node::QualifiedExpr>,
         tree: &Tree<M>,
     ) -> ControlFlow<Self::BreakValue> {
-        let node::QualifiedExpr {
-            module_path,
-            source,
-            field_path,
-        } = *id.get(tree);
-
-        if let Some(path) = module_path {
-            let ResolvedModule(sym) = *self.nodes.get_unchecked(path);
-            let module_atom = self
-                .builder
-                .add(ir::Atom::Symbol(ir::Symbol::new(sym.id())));
-
-            let name = source.get(tree).0;
-
-            let access_expr = self
-                .builder
-                .add(ir::Expr::RecordAccess(ir::RecordAccessExpr {
-                    bind: self.hole,
-                    base: module_atom,
-                    label: name,
-                    next: self.next,
-                }));
-            self.next = access_expr;
-
-            return ControlFlow::Continue(());
-        }
-
-        // Create atom
-        let source_atom = match *self.nodes.get_unchecked(id) {
-            ResolvedValue::Reference(sym) => ir::Atom::Symbol(ir::Symbol::new(sym.id())),
-            ResolvedValue::Builtin(b) => ir::Atom::Builtin(b),
-        }; // This is only defined if path is None so be careful about moving this
+        let field_path = id.get(tree).field_path;
+        let source_atom = self.inputs.value(id);
         let source_atom = self.builder.add(source_atom);
 
         if let Some(field_path) = field_path {
@@ -199,7 +253,7 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
                 let base_atom = if i == 0 {
                     source_atom // First field accesses the original source
                 } else {
-                    let next_sym = Self::next_symbol();
+                    let next_sym = self.inputs.symbols.fresh();
                     current_sym = next_sym;
                     self.builder.add(ir::Atom::Symbol(next_sym))
                 };
@@ -250,12 +304,7 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
                 let label = l.get(tree).0;
                 ir::Atom::Label(ir::Label(label))
             }
-            node::TypeWitnessExpr::Qualified(t) => match self.nodes.get_unchecked(t) {
-                ResolvedType::Builtin(bt) => ir::Atom::BuiltinWitness(*bt),
-                ResolvedType::Reference(ts) => {
-                    ir::Atom::Witness(ir::Witness(ir::Symbol::new(ts.id())))
-                }
-            },
+            node::TypeWitnessExpr::Qualified(t) => self.inputs.witness(t),
         };
 
         let atom = self.builder.add(atom);
@@ -271,10 +320,12 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         id: TreeId<node::LetExpr>,
         tree: &Tree<M>,
     ) -> ControlFlow<Self::BreakValue> {
-        let node::LetExpr { value, body, .. } = *id.get(tree);
+        let node::LetExpr {
+            name, value, body, ..
+        } = *id.get(tree);
 
         self.visit_expr(body, tree)?;
-        self.hole = self.symbol_of(id);
+        self.hole = self.inputs.local(name);
         self.visit_expr(value, tree)
     }
 
@@ -285,9 +336,9 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         id: TreeId<node::LambdaExpr>,
         tree: &Tree<M>,
     ) -> ControlFlow<Self::BreakValue> {
-        let node::LambdaExpr { body, .. } = *id.get(tree);
+        let node::LambdaExpr { param, body, .. } = *id.get(tree);
 
-        let param = self.symbol_of(id);
+        let param = self.inputs.local(param);
         let body = self.with_fresh_context(tree, |this, tree| this.visit_expr(body, tree));
         let func = self.builder.add(ir::Atom::Func(ir::Func { param, body }));
 
@@ -305,8 +356,8 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         let node::CallExpr { func, arg } = *id.get(tree);
 
         // Create fresh symbols and corresponding atoms
-        let f_sym = Self::next_symbol();
-        let x_sym = Self::next_symbol();
+        let f_sym = self.inputs.symbols.fresh();
+        let x_sym = self.inputs.symbols.fresh();
 
         let f_atom = self.builder.add(ir::Atom::Symbol(f_sym));
         let x_atom = self.builder.add(ir::Atom::Symbol(x_sym));
@@ -338,19 +389,19 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         let node::HandleExpr { source, clauses } = id.get(tree);
 
         // Create a fresh symbol and atom for the source
-        let source_sym = Self::next_symbol();
+        let source_sym = self.inputs.symbols.fresh();
         let source_atom = self.builder.add(ir::Atom::Symbol(source_sym));
 
         let mut next = None;
 
         for clause_id in clauses.get(tree).iter().copied().rev() {
-            let node::HandlerClause { op, body, .. } = *clause_id.get(tree);
+            let node::HandlerClause { op, param, body } = *clause_id.get(tree);
 
             // Get the operation name as StrKey
             let op_name = op.get(tree).0;
 
             // Get the parameter symbol
-            let param_sym = self.symbol_of(clause_id);
+            let param_sym = self.inputs.local(param);
 
             // Normalize the handler body with fresh context
             let body =
@@ -393,7 +444,7 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         let op = op.get(tree).0;
 
         // Create fresh symbols and corresponding atoms
-        let arg_sym = Self::next_symbol();
+        let arg_sym = self.inputs.symbols.fresh();
         let arg_atom = self.builder.add(ir::Atom::Symbol(arg_sym));
 
         // Create the do expression context and set continuation
@@ -422,7 +473,7 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         } = *id.get(tree);
 
         // Create fresh symbol and corresponding atom
-        let pred_sym = Self::next_symbol();
+        let pred_sym = self.inputs.symbols.fresh();
         let pred_atom = self.builder.add(ir::Atom::Symbol(pred_sym));
 
         let then_expr = self.with_fresh_context(tree, |this, tree| this.visit_expr(then, tree));
@@ -452,7 +503,7 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         let node::UnaryExpr { op, operand } = *id.get(tree);
 
         // Create fresh symbol and corresponding atom
-        let operand_sym = Self::next_symbol();
+        let operand_sym = self.inputs.symbols.fresh();
         let operand_atom = self.builder.add(ir::Atom::Symbol(operand_sym));
 
         let unary_op = match *op.get(tree) {
@@ -482,8 +533,8 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         let node::BinaryExpr { lhs, op, rhs } = *id.get(tree);
 
         // Create fresh symbols and correpsonding atoms
-        let lhs_sym = Self::next_symbol();
-        let rhs_sym = Self::next_symbol();
+        let lhs_sym = self.inputs.symbols.fresh();
+        let rhs_sym = self.inputs.symbols.fresh();
 
         let lhs_atom = self.builder.add(ir::Atom::Symbol(lhs_sym));
         let rhs_atom = self.builder.add(ir::Atom::Symbol(rhs_sym));
@@ -534,7 +585,7 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
 
         // Create fresh symbols for each item
         let item_syms = (0..items.len())
-            .map(|_| Self::next_symbol())
+            .map(|_| self.inputs.symbols.fresh())
             .collect::<Vec<_>>();
 
         // Create the list expression context and set continuation
@@ -564,7 +615,9 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         let fields = &id.get(tree).0;
 
         // Create fresh symbols for each field value
-        let field_value_syms: Vec<_> = (0..fields.len()).map(|_| Self::next_symbol()).collect();
+        let field_value_syms: Vec<_> = (0..fields.len())
+            .map(|_| self.inputs.symbols.fresh())
+            .collect();
 
         //  Build the IR field pairs and SORT them statically by key.
         // We use a stable sort to preserve original shadowing order if duplicate keys exist
@@ -620,8 +673,8 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         } = *id.get(tree);
 
         // Create fresh symbols and corresponding atoms
-        let value_sym = Self::next_symbol();
-        let source_sym = Self::next_symbol();
+        let value_sym = self.inputs.symbols.fresh();
+        let source_sym = self.inputs.symbols.fresh();
 
         let value_atom = self.builder.add(ir::Atom::Symbol(value_sym));
         let source_atom = self.builder.add(ir::Atom::Symbol(source_sym));
@@ -662,7 +715,7 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         } = *id.get(tree);
 
         // Create fresh symbol and corresponding atom
-        let source_sym = Self::next_symbol();
+        let source_sym = self.inputs.symbols.fresh();
         let source_atom = self.builder.add(ir::Atom::Symbol(source_sym));
 
         // Build FieldPath from AST field path
@@ -701,8 +754,8 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         } = *id.get(tree);
 
         // Create fresh symbols and corresponding atoms
-        let value_sym = Self::next_symbol();
-        let source_sym = Self::next_symbol();
+        let value_sym = self.inputs.symbols.fresh();
+        let source_sym = self.inputs.symbols.fresh();
 
         let value_atom = self.builder.add(ir::Atom::Symbol(value_sym));
         let source_atom = self.builder.add(ir::Atom::Symbol(source_sym));
@@ -751,8 +804,8 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         let node::RecordMergeExpr { lhs, rhs } = *id.get(tree);
 
         // Create fresh symbols and correpsonding atoms
-        let lhs_sym = Self::next_symbol();
-        let rhs_sym = Self::next_symbol();
+        let lhs_sym = self.inputs.symbols.fresh();
+        let rhs_sym = self.inputs.symbols.fresh();
 
         let lhs_atom = self.builder.add(ir::Atom::Symbol(lhs_sym));
         let rhs_atom = self.builder.add(ir::Atom::Symbol(rhs_sym));
@@ -788,7 +841,7 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
         let result_hole = self.hole;
 
         // Create symbol for the value being matched
-        let source_sym = Self::next_symbol();
+        let source_sym = self.inputs.symbols.fresh();
 
         let mut on_failure = self
             .builder
@@ -820,7 +873,7 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
                 source_sym,  // value being matched
                 on_success,
                 on_failure,
-                self.nodes,
+                self.inputs,
                 self.builder,
             );
             pat.visit_by(&mut pat_normalizer, tree)?;
@@ -845,22 +898,22 @@ impl<'a, Node, M: 'static> Visitor<M> for Normalizer<'a, Node> {
 }
 
 #[derive(Debug)]
-pub struct PatternNormalizer<'a> {
+struct PatternNormalizer<'a, 'p> {
     hole: ir::Symbol,   // Where case result goes
     source: ir::Symbol, // What we're matching against
     on_success: InstrId<ir::PatternMatcher>,
     on_failure: InstrId<ir::PatternMatcher>,
-    nodes: &'a NodeMap,
+    inputs: &'a mut Inputs<'p>,
     builder: &'a mut IrBuilder,
 }
 
-impl<'a> PatternNormalizer<'a> {
-    pub fn new(
+impl<'a, 'p> PatternNormalizer<'a, 'p> {
+    fn new(
         hole: ir::Symbol,
         source: ir::Symbol,
         on_success: InstrId<ir::PatternMatcher>,
         on_failure: InstrId<ir::PatternMatcher>,
-        nodes: &'a NodeMap,
+        inputs: &'a mut Inputs<'p>,
         builder: &'a mut IrBuilder,
     ) -> Self {
         Self {
@@ -868,27 +921,13 @@ impl<'a> PatternNormalizer<'a> {
             source,
             on_success,
             on_failure,
-            nodes,
+            inputs,
             builder,
         }
     }
-
-    pub fn next_symbol(&mut self) -> ir::Symbol {
-        let sym = ValueSym::new();
-        let symbol = ir::Symbol::new(sym.id());
-        symbol
-    }
-
-    pub fn symbol_of<T: 'static, N: Namespace + 'static>(&self, id: TreeId<T>) -> ir::Symbol
-    where
-        NodeMap: PartialRelation<T, Sym<N>>,
-    {
-        let sym: &Sym<N> = self.nodes.get_unchecked(id);
-        ir::Symbol::new(sym.id())
-    }
 }
 
-impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
+impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
     type BreakValue = !;
 
     fn visit_any_pat(
@@ -905,9 +944,9 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
     fn visit_bind_pat(
         &mut self,
         id: TreeId<node::BindPat>,
-        _tree: &Tree<M>,
+        tree: &Tree<M>,
     ) -> ControlFlow<Self::BreakValue> {
-        let bind = self.symbol_of(id);
+        let bind = self.inputs.local(id.get(tree).0);
 
         // Here is the correct place to extract, probably not elsewhere
         self.on_success = self.builder.add(ir::PatternMatcher::Identity(ir::Identity {
@@ -1001,8 +1040,8 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
             match *el.get(tree) {
                 node::ListElPat::Pat(pat) => {
                     // Create a fresh symbols for this element
-                    let head = self.next_symbol();
-                    let tail_list = self.next_symbol();
+                    let head = self.inputs.symbols.fresh();
+                    let tail_list = self.inputs.symbols.fresh();
 
                     let el = El {
                         head,
@@ -1015,10 +1054,10 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
                     source = tail_list;
                 }
                 node::ListElPat::Spread(name) => {
-                    if name.is_some() {
-                        spread_sym = Some(self.symbol_of(el));
+                    if let Some(name) = name {
+                        spread_sym = Some(self.inputs.local(name));
                     } else {
-                        spread_sym = Some(self.next_symbol());
+                        spread_sym = Some(self.inputs.symbols.fresh());
                     }
 
                     break;
@@ -1030,8 +1069,8 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
             match *el.get(tree) {
                 node::ListElPat::Pat(pat) => {
                     // Create a fresh symbols for this element
-                    let tail = self.next_symbol();
-                    let head_list = self.next_symbol();
+                    let tail = self.inputs.symbols.fresh();
+                    let head_list = self.inputs.symbols.fresh();
 
                     let el = El {
                         head: head_list,
@@ -1074,7 +1113,7 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
                 tail,
                 self.on_success,
                 self.on_failure,
-                self.nodes,
+                self.inputs,
                 self.builder,
             );
 
@@ -1106,7 +1145,7 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
                 head,
                 self.on_success,
                 self.on_failure,
-                self.nodes,
+                self.inputs,
                 self.builder,
             );
 
@@ -1165,7 +1204,7 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
         id: TreeId<node::RecordPat>,
         tree: &Tree<M>,
     ) -> ControlFlow<Self::BreakValue> {
-        let node::RecordPat { fields, polymorph } = id.get(tree);
+        let node::RecordPat { fields, .. } = id.get(tree);
 
         // Build the chain backwards, starting from the final success
         let mut current_success = self.on_success;
@@ -1174,11 +1213,12 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
         for field_id in fields.get(tree).iter().copied().rev() {
             let node::RecordFieldPat { pat, field } = *field_id.get(tree);
 
+            let name = field;
             let field = field.get(tree).0;
 
             if let Some(pat_id) = pat {
                 // Field has a pattern - need to extract and match
-                let field_sym = self.next_symbol();
+                let field_sym = self.inputs.symbols.fresh();
 
                 // Create nested pattern normalizer for the field pattern
                 let mut nested_normalizer = PatternNormalizer::new(
@@ -1186,7 +1226,7 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
                     field_sym,
                     current_success,
                     self.on_failure,
-                    self.nodes,
+                    self.inputs,
                     self.builder,
                 );
 
@@ -1205,7 +1245,7 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
                         }));
             } else {
                 // Field has no pattern - it's a binding like { a }
-                let field_sym = self.symbol_of(field_id);
+                let field_sym = self.inputs.local(name);
 
                 // Create field extraction and binding
                 current_success =
@@ -1267,7 +1307,7 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
             let mut tag_success = self.on_success;
 
             if let Some(pat_id) = tag_pat.pat {
-                let pat_sym = self.next_symbol();
+                let pat_sym = self.inputs.symbols.fresh();
 
                 // Tag has a pattern - need to match against variant value
                 // Note: The variant value extraction is handled implicitly by IsVariant
@@ -1277,7 +1317,7 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
                     pat_sym, // Variant value is in here after VariantGet extraction
                     tag_success,
                     current_failure,
-                    self.nodes,
+                    self.inputs,
                     self.builder,
                 );
 
@@ -1313,248 +1353,5 @@ impl<'a, M: 'static> Visitor<M> for PatternNormalizer<'a> {
         self.on_success = current_failure;
 
         ControlFlow::Continue(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-
-    use kola_builtins::BuiltinLexicon;
-    use kola_interner::StrInterner;
-    use kola_ir::{
-        instr::{self as ir, Symbol},
-        ir::{Ir, IrBuilder},
-    };
-    use kola_machine::machine::{Ctx, Machine};
-    use kola_resolver::{
-        metadata::{NodeMap, ResolvedValue},
-        symbol::ValueSym,
-    };
-    use kola_runtime::{heap::Heap, value::Value};
-    use kola_tree::prelude::*;
-
-    use super::Normalizer;
-
-    // TODO this wont work for path expressions using bound symbols,
-    fn mock_resolved(tree: &Tree<()>) -> NodeMap {
-        let mut resolved = NodeMap::default();
-
-        for (id, _) in tree.qualified_expr.iter().enumerate() {
-            let id: Id<node::QualifiedExpr> = Id::new(id as u32);
-            resolved.set(id, ResolvedValue::Reference(ValueSym::new()));
-        }
-
-        for (id, _) in tree.let_expr.iter().enumerate() {
-            let id: Id<node::LetExpr> = Id::new(id as u32);
-            resolved.set(id, ValueSym::new());
-        }
-
-        for (id, _) in tree.lambda_expr.iter().enumerate() {
-            let id: Id<node::LambdaExpr> = Id::new(id as u32);
-            resolved.set(id, ValueSym::new());
-        }
-
-        resolved
-    }
-
-    fn normalize<T>(tree: Tree<()>, root_id: Id<T>, resolved: &NodeMap) -> Ir
-    where
-        Id<T>: Visitable<()>,
-    {
-        let mut builder = IrBuilder::new();
-
-        let hole = Symbol::new(ValueSym::new().id());
-        let arg = builder.add(ir::Atom::Symbol(hole));
-        let next = builder.add(ir::Expr::Ret(ir::RetExpr { arg }));
-
-        let normalizer = Normalizer::new(root_id, next, hole, resolved, &mut builder);
-        let root = normalizer.run(&tree);
-
-        builder.finish(root)
-    }
-
-    fn run_machine(ir: Ir, mut interner: StrInterner) -> Result<Value, String> {
-        let lexicon = BuiltinLexicon::new(&mut interner);
-        let context = Ctx::new(ir, lexicon, "/mocked/path");
-        let mut heap = Heap::new(interner);
-        let mut machine = Machine::new(context);
-        machine.run(&mut heap)
-    }
-
-    #[test]
-    fn literal() {
-        let mut builder = Tree::<()>::new();
-        let lit = builder.alloc(node::LiteralExpr::Num(10.0));
-
-        let resolved = mock_resolved(&builder);
-        let ir = normalize(builder, lit, &resolved);
-
-        let value = run_machine(ir, StrInterner::default()).unwrap();
-
-        assert_eq!(value, Value::Num(10.0))
-    }
-
-    #[test]
-    fn qualified_expr_unbound() {
-        let mut interner = StrInterner::default();
-        let mut builder = Tree::<()>::new();
-
-        let x = interner.intern("x");
-
-        // Build a simple path expression: x (no module path, just binding)
-        let path_expr = node::QualifiedExpr::new_in(None, x, None, (), &mut builder);
-
-        let resolved = mock_resolved(&builder);
-        let ir = normalize(builder, path_expr, &resolved);
-
-        // Expect unbound symbol error.
-        let _err = run_machine(ir, interner).unwrap_err();
-    }
-
-    #[test]
-    fn let_expr() {
-        let mut interner = StrInterner::default();
-        let mut builder = Tree::<()>::new();
-        let mut resolved = NodeMap::default();
-
-        let x = interner.intern("x");
-        let x_sym = ValueSym::new();
-
-        // Build: let x = 42 in x
-
-        let inside = node::QualifiedExpr::new_in(None, x, None, (), &mut builder);
-        resolved.set(inside, ResolvedValue::Reference(x_sym));
-
-        let value = builder.alloc(node::LiteralExpr::Num(42.0));
-        let let_expr = node::LetExpr::new_in(x, None, value, inside, (), &mut builder);
-        resolved.set(let_expr, x_sym);
-
-        let ir = normalize(builder, let_expr, &resolved);
-
-        let value = run_machine(ir, interner).unwrap();
-
-        // Should evaluate to 42 (the value bound to x)
-        assert_eq!(value, Value::Num(42.0));
-    }
-
-    #[test]
-    fn lambda_call_expr() {
-        let mut interner = StrInterner::default();
-        let mut builder = Tree::<()>::new();
-        let mut resolved = NodeMap::default();
-
-        let x = interner.intern("x");
-        let x_sym = ValueSym::new();
-
-        // Build: (\x => x) 42  (identity function applied to 42)
-
-        // Create the lambda parameter reference in body: x
-        let lambda_body = node::QualifiedExpr::new_in(None, x, None, (), &mut builder);
-        resolved.set(lambda_body, ResolvedValue::Reference(x_sym));
-
-        // Create the lambda: \x => x
-        let lambda_expr = node::LambdaExpr::new_in(x, None, lambda_body, (), &mut builder);
-        resolved.set(lambda_expr, x_sym); // Lambda gets parameter symbol
-        let lambda = builder.alloc(node::Expr::Lambda(lambda_expr));
-
-        // Create the argument: 42
-        let arg_literal = builder.alloc(node::LiteralExpr::Num(42.0));
-        let arg = builder.alloc(node::Expr::Literal(arg_literal));
-
-        // Create the call: (\x => x) 42
-        let call_expr = builder.alloc(node::CallExpr { func: lambda, arg });
-
-        let ir = normalize(builder, call_expr, &resolved);
-
-        let value = run_machine(ir, interner).unwrap();
-
-        // Should evaluate to 42 (identity function returns its argument)
-        assert_eq!(value, Value::Num(42.0));
-    }
-
-    #[test]
-    fn record_expr() {
-        let mut interner = StrInterner::default();
-        let mut builder = Tree::<()>::new();
-        let resolved = NodeMap::default();
-
-        // Build: { a = 42, b = "hello" }
-
-        let a = interner.intern("a");
-        let b = interner.intern("b");
-
-        // Create the field values
-        let a_value = builder.alloc(node::LiteralExpr::Num(42.0));
-        let b_value = builder.alloc(node::LiteralExpr::Str(interner.intern("hello")));
-
-        // Create the record fields
-        let a_field = node::RecordField::new_in(a, None, a_value, (), &mut builder);
-        let b_field = node::RecordField::new_in(b, None, b_value, (), &mut builder);
-
-        // Create the record expression
-        let record_expr = node::RecordExpr::new_in([a_field, b_field], (), &mut builder);
-        let record_id = builder.alloc(node::Expr::Record(record_expr));
-
-        let ir = normalize(builder, record_id, &resolved);
-
-        let value = run_machine(ir, interner).unwrap();
-
-        // Should evaluate to a record with two fields
-        assert!(value.is_record());
-    }
-
-    #[test]
-    fn record_access_expr() {
-        let mut interner = StrInterner::default();
-        let mut builder = Tree::<()>::new();
-        let mut resolved = NodeMap::default();
-
-        // Build: let r = { a = { b = { c = "hello" } } } in r.a.b.c
-
-        let r = interner.intern("r");
-        let a = interner.intern("a");
-        let b = interner.intern("b");
-        let c = interner.intern("c");
-
-        let r_sym = ValueSym::new();
-
-        // Create the innermost record: { c = "hello" }
-        let c_value = builder.alloc(node::LiteralExpr::Str(interner.intern("hello")));
-        let c_field = node::RecordField::new_in(c, None, c_value, (), &mut builder);
-        let c_record = node::RecordExpr::new_in([c_field], (), &mut builder);
-
-        // Create the middle record: { b = { c = "hello" } }
-        let b_field = node::RecordField::new_in(b, None, c_record, (), &mut builder);
-        let b_record = node::RecordExpr::new_in([b_field], (), &mut builder);
-
-        // Create the outer record: { a = { b = { c = "hello" } } }
-        let a_field = node::RecordField::new_in(a, None, b_record, (), &mut builder);
-        let record_expr = node::RecordExpr::new_in([a_field], (), &mut builder);
-
-        // Create the let expression: let r = { a = { b = { c = "hello" } } } in r.a.b.c
-        let field_path = node::FieldPath::new_in(
-            [
-                node::ValueName::new(a),
-                node::ValueName::new(b),
-                node::ValueName::new(c),
-            ],
-            (),
-            &mut builder,
-        );
-
-        let qualified_expr =
-            node::QualifiedExpr::new_in(None, r, Some(field_path), (), &mut builder);
-        resolved.set(qualified_expr, ResolvedValue::Reference(r_sym));
-
-        let let_expr =
-            node::LetExpr::new_in(r, None, record_expr, qualified_expr, (), &mut builder);
-        resolved.set(let_expr, r_sym);
-
-        let ir = normalize(builder, let_expr, &resolved);
-
-        let value = run_machine(ir, interner).unwrap().into_str().unwrap();
-
-        // Should evaluate to "hello" (the value of r.a.b.c)
-        // assert_eq!(value, "hello");
     }
 }

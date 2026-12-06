@@ -121,6 +121,13 @@ fn resolve_publishes_both_receivers() {
     let (linker, example, _) = Example::parse();
     let program = linker.resolve(example.entry.file).unwrap();
     assert_eq!(program.entry, Receiver::Literal(example.entry));
+    assert_eq!(
+        program.entry_definition(),
+        Some(Definition {
+            origin: Origin::Written(example.main),
+            receiver: program.entry,
+        })
+    );
     example.check(&program.linker, |site, receiver| {
         program
             .reads(

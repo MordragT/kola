@@ -910,13 +910,14 @@ name = "kola-driver"
 version = "0.1.0"
 dependencies = [
  "camino",
+ "kola-binder",
  "kola-builtins",
  "kola-interner",
  "kola-ir",
+ "kola-linker",
  "kola-lowerer",
  "kola-machine",
  "kola-print",
- "kola-resolver",
  "kola-runtime",
  "kola-span",
  "kola-syntax",
@@ -968,15 +969,18 @@ dependencies = [
 name = "kola-lowerer"
 version = "0.1.0"
 dependencies = [
+ "camino",
+ "kola-binder",
  "kola-builtins",
  "kola-interner",
  "kola-ir",
+ "kola-linker",
  "kola-machine",
- "kola-print",
- "kola-resolver",
  "kola-runtime",
+ "kola-span",
+ "kola-syntax",
  "kola-tree",
- "log",
+ "kola-typer",
 ]
 
 [[package]]
@@ -1039,27 +1043,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
-]
-
-[[package]]
-name = "kola-resolver"
-version = "0.1.0"
-dependencies = [
- "camino",
- "derive_more",
- "enum-as-inner",
- "indexmap",
- "kola-builtins",
- "kola-collections",
- "kola-interner",
- "kola-print",
- "kola-relations",
- "kola-span",
- "kola-syntax",
- "kola-tree",
- "kola-utils",
- "log",
- "serde",
 ]
 
 [[package]]

@@ -261,6 +261,21 @@ fn rejects_incompatible_contracts_without_a_winner() {
     assert_eq!(diagnostic.trace.len(), 1);
 }
 
+/// An annotation-only private binding has no public contract to prepare.
+#[test]
+fn diagnoses_value_without_a_prepared_contract() {
+    let (program, mut names, lexicon) = link("{ private required : Num }");
+    let mut report = Report::new();
+    type_check(&program, &mut names, &lexicon, &mut report);
+    let [diagnostic] = report.diagnostics.as_slice() else {
+        panic!("expected one missing-contract diagnostic: {report:?}");
+    };
+    assert_eq!(
+        diagnostic.message,
+        "Value obligation has no checked contract"
+    );
+}
+
 /// A polymorphic provider can specialize to a closed promise without losing its public scheme.
 #[test]
 fn checks_a_monomorphic_contract_against_a_polymorphic_winner() {

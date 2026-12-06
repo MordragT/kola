@@ -2030,10 +2030,12 @@ where
         tree: &Tree,
     ) -> ControlFlow<Self::BreakValue> {
         let t = match *id.get(tree) {
-            node::TypeWitnessExpr::Qualified(qual_id) => self
-                .types
-                .get_unchecked(qual_id)
-                .instantiate(|from, to| self.cons.constrain_inst(from, to)),
+            node::TypeWitnessExpr::Qualified(qual_id) => {
+                self.visit_qualified_type(qual_id, tree)?;
+                self.types
+                    .get_unchecked(qual_id)
+                    .instantiate(|from, to| self.cons.constrain_inst(from, to))
+            }
             node::TypeWitnessExpr::Label(label_id) => MonoType::label(Label(label_id.get(tree).0)),
         };
 

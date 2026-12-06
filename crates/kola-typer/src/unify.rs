@@ -674,26 +674,17 @@ mod tests {
     fn test_row_variable_chaining() {
         let mut interner = StrInterner::default();
         let mut subs = Substitution::empty();
-        let var1 = TypeVar::new(Kind::Type); // TODO maybe row ?
-        let var2 = TypeVar::new(Kind::Type);
+        let first = Row::var();
+        let second = Row::var();
+        let concrete = Row::unit(LabeledType::new(
+            Label(interner.intern("field")),
+            MonoType::NUM,
+        ));
 
-        // First bind var1 = var2
-        let result1 = MonoType::Var(var1).try_unify(&MonoType::Var(var2), &mut subs);
-        assert!(result1.is_ok());
-
-        // Then bind var2 = { field : Int }
-        let concrete_type = Row::ext(
-            LabeledType::new(Label(interner.intern("field")), MonoType::NUM),
-            Row::Empty,
-        );
-
-        let result2 = MonoType::Var(var2)
-            .try_unify(&MonoType::Row(Box::new(concrete_type.clone())), &mut subs);
-        assert!(result2.is_ok());
-
-        // Now var1 should resolve to the concrete type through var2
-        let resolved_var1 = MonoType::Var(var1).apply(&mut subs);
-        assert_eq!(resolved_var1, MonoType::Row(Box::new(concrete_type)));
+        first.try_unify(&second, &mut subs).unwrap();
+        assert_eq!(first.clone().apply(&mut subs), second);
+        second.try_unify(&concrete, &mut subs).unwrap();
+        assert_eq!(first.apply(&mut subs), concrete);
     }
 
     #[test]

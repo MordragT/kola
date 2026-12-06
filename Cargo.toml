@@ -18,7 +18,6 @@ kola-lowerer = { path = "crates/kola-lowerer" }
 kola-machine = { path = "crates/kola-machine" }
 kola-print = { path = "crates/kola-print" }
 kola-relations = { path = "crates/kola-relations" }
-kola-resolver = { path = "crates/kola-resolver" }
 kola-runtime = { path = "crates/kola-runtime" }
 kola-span = { path = "crates/kola-span" }
 kola-subst = { path = "crates/kola-subst" }

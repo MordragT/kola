@@ -93,11 +93,9 @@ impl Checking {
 
         // The file boundary already checked this definition. Prefer a written
         // selection's location if it reports the same open dependency.
-        if let Some(name) = linker.bound.main_name()
-            && linker.winner(entry, name.into()).is_some()
-        {
+        if let Some((root, _)) = linker.entry_member(entry) {
             work.demands.push(Demand {
-                root: Root::new(entry, name),
+                root,
                 at: At::Entry,
             });
         }
