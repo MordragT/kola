@@ -7,10 +7,11 @@ use std::{
 use kola_interner::{StrInterner, StrKey};
 use kola_utils::{DisplayWith, SerializeWith};
 
+/// Maximum UTF-8 byte length of an inline string.
 pub const INLINE_CAPACITY: usize = 14;
 
-/// A compact, 16-byte reference to a nonempty string.
-/// It fits entirely in CPU registers and requires zero heap management.
+/// A compact representation of a nonempty string, at most 16 bytes.
+/// Short text can live inline. Other variants refer to interned or arena data.
 /// Use `None` in an `Option<StringIdx>` to represent an empty string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StringIdx {
@@ -122,9 +123,8 @@ pub struct StringHandle<'a, 'idx> {
 }
 
 impl<'a, 'idx> StringHandle<'a, 'idx> {
-    /// Returns the contiguous string slice.
-    /// Note that this returns a `&'a str` tied to the stable arena backing storage,
-    /// meaning the string slice can outlive the handle itself!
+    /// Borrow the contiguous text, or the empty string for an absent index.
+    /// The slice can outlive this handle while its index and arena stay borrowed.
     pub fn get(&self) -> &'idx str
     where
         'a: 'idx, // Ensure the arena outlives the index reference
@@ -283,7 +283,8 @@ impl StringArena {
         None
     }
 
-    /// Allocates a new string index representing a slice of an existing index.
+    /// Create a string index for a nonempty byte range in `idx`.
+    /// The range must be in bounds and begin and end at UTF-8 character boundaries.
     pub fn slice(&mut self, idx: StringIdx, start: u32, len: NonZeroU32) -> StringIdx {
         let owned_len = start + len.get();
 
@@ -434,7 +435,7 @@ impl StringArena {
 
     // ── Contiguous Resolution (Flattening) ───────────────────────────
 
-    /// Borrows a contiguous view of the text if the variant is already flat.
+    /// Borrow a contiguous view of the text. An unflattened concatenation yields `None`.
     ///
     /// Lifetimes: The returned view lasts for the intersection of the arena's
     /// life `'a` and the index reference's life `'idx`.
@@ -503,10 +504,11 @@ impl StringArena {
         })
     }
 
-    /// Resolves any string index into a contiguous `&str` using shared index references.
+    /// Resolve a string index to contiguous text, flattening it as needed.
     ///
-    /// If the target is a structural `Node` (and not already flat), it flattens its
-    /// children into the dynamic buffer and mutates the **internal arena node** /// into a `StringNode::Flat` variant. The source `StringIdx` remains untouched.
+    /// For an unflattened concatenation, copy its fragments into the dynamic
+    /// buffer and cache the flattened range in the arena node. The same index
+    /// can then borrow that range through [`Self::as_str`].
     pub fn get<'a, 'idx>(&'a mut self, idx: &'idx StringIdx) -> &'idx str
     where
         'a: 'idx, // Arena data must outlive the returned string view window

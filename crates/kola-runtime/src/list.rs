@@ -545,6 +545,7 @@ impl ListArena {
 
 // ── Iterator Support ──────────────────────────────────────────
 
+/// Yields the values of an arena-backed list from head to tail.
 pub struct ListIter<'a> {
     arena: &'a ListArena,
     current: Option<ListIdx>,

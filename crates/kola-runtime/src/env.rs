@@ -4,6 +4,7 @@ use kola_ir::instr::Symbol;
 
 use crate::value::Value;
 
+/// A handle to an environment in its owning [`EnvArena`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnvIdx(NonZeroU32);
 
@@ -19,6 +20,10 @@ impl EnvIdx {
     }
 }
 
+/// Stores bindings as parent-linked environments.
+///
+/// An extension adds one binding and reuses the parent chain. Closures can keep
+/// their captured environment handles as new environments are added.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvArena {
     data: Vec<(Symbol, Value, Option<EnvIdx>)>,
@@ -37,12 +42,14 @@ impl EnvArena {
         }
     }
 
+    /// Return the starting environment handle used by evaluation.
     #[inline]
     pub fn ambient() -> EnvIdx {
         EnvIdx::make(0) // The ambient environment is at index 0
     }
 
-    /// O(N) Lookup: Walk up the parent chain
+    /// Walk up the parent chain and return the nearest binding to `name`.
+    /// Lookup time is proportional to the number of bindings visited.
     #[inline]
     pub fn get(&self, idx: EnvIdx, name: Symbol) -> Option<Value> {
         let mut idx = Some(idx);
@@ -56,6 +63,7 @@ impl EnvArena {
         None // Variable not found
     }
 
+    /// Extend `parent` with one binding and return the new environment handle.
     pub fn insert(&mut self, parent: EnvIdx, name: Symbol, value: impl Into<Value>) -> EnvIdx {
         let offset = self.data.len();
         self.data.push((name, value.into(), Some(parent)));

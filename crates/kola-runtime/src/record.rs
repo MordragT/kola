@@ -194,8 +194,9 @@ where
         curr
     }
 
-    /// Allocate a new record from a slice of entries.
-    /// Sorts them by key and builds the chain backwards to preserve sorting and shadowing.
+    /// Allocate a record from entries already sorted by key.
+    /// The chain is built backwards to preserve input order. For repeated keys,
+    /// the first entry is visible to lookup.
     pub fn alloc(&mut self, entries: &[(K, Value)]) -> Option<RecordIdx> {
         if entries.is_empty() {
             return None;
@@ -441,8 +442,9 @@ where
 
     /// Merge two records using row-polymorphic merge semantics.
     ///
-    /// Completely iterative spine zip-merge with zero host-heap allocations.
-    /// Instantly rolls back speculative nodes across the call stack if a type mismatch occurs.
+    /// Walk each pair of field lists in key order, recurse into overlapping record
+    /// values, and share the remaining suffix. A conflict rolls back every node
+    /// allocated by this merge and returns `None`. An empty result is `Some(None)`.
     pub fn merge(
         &mut self,
         left: Option<RecordIdx>,
@@ -452,6 +454,7 @@ where
         let mut l_curr = left;
         let mut r_curr = right;
         let mut prev_offset: Option<usize> = None;
+        let mut head = None;
 
         while let (Some(l_id), Some(r_id)) = (l_curr, r_curr) {
             let RecordNode {
@@ -497,8 +500,12 @@ where
                 tail: None,
             });
 
+            let id = RecordIdx::make(curr_offset);
             if let Some(prev) = prev_offset {
-                self.data[prev].tail = Some(RecordIdx::make(curr_offset));
+                self.data[prev].tail = Some(id);
+            } else {
+                // A recursive merge may have allocated child nodes before this field.
+                head = Some(id);
             }
             prev_offset = Some(curr_offset);
             l_curr = next_l;
@@ -510,10 +517,8 @@ where
 
         if let Some(prev) = prev_offset {
             self.data[prev].tail = remainder;
-            Some(Some(RecordIdx::make(start_len)))
-        } else {
-            Some(remainder)
         }
+        Some(head.or(remainder))
     }
 
     /// Merge two records, with `left` taking precedence over `right` on duplicate keys.
@@ -584,6 +589,7 @@ where
     }
 }
 
+/// A failure while following a record field path or applying an update at that path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum PathError<K> {
     #[error("Empty field path")]
@@ -934,6 +940,7 @@ where
 
 // ── Iterator Support ──────────────────────────────────────────
 
+/// Yields record entries in key order, including shadowed entries.
 pub struct RecordIter<'a, K = StrKey> {
     arena: &'a RecordArena<K>,
     current: Option<RecordIdx>,
@@ -989,13 +996,13 @@ mod tests {
     fn test_bulk_allocation_and_sorting() {
         let mut arena = RecordArena::new();
 
-        // Pass out-of-order keys to alloc
-        let entries = vec![
+        // The fixed-size allocator sorts fields supplied out of order.
+        let entries = [
             (3, Value::Num(30.0)),
             (1, Value::Num(10.0)),
             (2, Value::Num(20.0)),
         ];
-        let rec = arena.alloc(&entries);
+        let rec = arena.alloc_fixed(entries);
 
         assert_eq!(arena.len(rec), 3);
 
@@ -1132,6 +1139,21 @@ mod tests {
         // Type clash failure: merging same key with incompatible scalar value
         let bad_right = arena.alloc_unit(5, Value::Num(999.0));
         assert!(arena.merge(rec_left, bad_right).is_none());
+    }
+
+    #[test]
+    fn test_merge_rolls_back_nested_nodes_on_later_conflict() {
+        let mut arena = RecordArena::new();
+        let inner_left = arena.alloc_unit(100, Value::Num(1.0));
+        let inner_right = arena.alloc_unit(200, Value::Num(2.0));
+        let left = arena.alloc(&[(5, Value::Record(inner_left)), (6, Value::Num(10.0))]);
+        let right = arena.alloc(&[(5, Value::Record(inner_right)), (6, Value::Num(20.0))]);
+        let before = arena.data.len();
+
+        assert_eq!(arena.merge(left, right), None);
+        assert_eq!(arena.data.len(), before);
+        assert_eq!(arena.get_value(left, 5), Some(Value::Record(inner_left)));
+        assert_eq!(arena.get_value(right, 5), Some(Value::Record(inner_right)));
     }
 
     #[test]

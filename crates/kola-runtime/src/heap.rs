@@ -8,7 +8,7 @@ use crate::{
     env::EnvArena, list::ListArena, record::RecordArena, string::StringArena, variant::VariantArena,
 };
 
-/// Configurable capacities for your runtime arenas to eliminate execution-time reallocations.
+/// Initial reservations for the runtime arenas. Each arena can grow as needed.
 #[derive(Debug, Clone, Copy)]
 pub struct HeapCapacities {
     pub envs: usize,
@@ -34,6 +34,9 @@ impl Default for HeapCapacities {
     }
 }
 
+/// Owns the arenas that back runtime values and closure environments.
+///
+/// Keep arena-backed values with the heap that produced their handles.
 #[derive(Debug)]
 pub struct Heap {
     /// The arena for storing strings
@@ -49,12 +52,12 @@ pub struct Heap {
 }
 
 impl Heap {
-    /// Creates a fresh runtime heap with optimized default capacities.
+    /// Create a heap with the default initial reservations.
     pub fn new(str_interner: StrInterner) -> Self {
         Self::with_capacities(HeapCapacities::default(), str_interner)
     }
 
-    /// Allows passing custom capacities (e.g., tiny limits for testing, massive limits for compiler flags).
+    /// Create a heap with caller-supplied initial reservations.
     pub fn with_capacities(caps: HeapCapacities, str_interner: StrInterner) -> Self {
         Self {
             strings: StringArena::with_capacity(
@@ -69,11 +72,18 @@ impl Heap {
         }
     }
 
+    /// Supply the heap needed to display or serialize `value`.
     #[inline]
     pub fn with<'a, T>(&'a self, value: &'a T) -> WithHeap<'a, T> {
         WithHeap::new(value, self)
     }
 
+    /// Serialize `value` as pretty-printed JSON using this heap.
+    ///
+    /// # Panics
+    ///
+    /// Serializing a runtime string represented by an unflattened concatenation
+    /// panics. Resolve the string with [`StringArena::get`] first.
     #[inline]
     pub fn to_json<T>(&self, value: &T) -> Result<String, serde_json::Error>
     where
@@ -83,12 +93,14 @@ impl Heap {
     }
 }
 
+/// A borrowed value and the heap used to resolve its handles.
 pub struct WithHeap<'a, T> {
     pub value: &'a T,
     pub heap: &'a Heap,
 }
 
 impl<'a, T> WithHeap<'a, T> {
+    /// Pair a value with its originating heap.
     pub fn new(value: &'a T, heap: &'a Heap) -> Self {
         Self { value, heap }
     }

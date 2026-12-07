@@ -11,7 +11,10 @@ use crate::{
     variant::VariantIdx,
 };
 
-/// Values produced by evaluating expressions
+/// A value produced by evaluation, stored directly or through a compact handle.
+///
+/// Use the originating [`Heap`] to inspect arena-backed values. Derived
+/// equality compares their handles directly.
 #[derive(Debug, Default, EnumAsInner, From, Clone, Copy, PartialEq)]
 pub enum Value {
     /// A unit value (no value)
