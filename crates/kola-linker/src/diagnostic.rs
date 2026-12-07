@@ -72,12 +72,14 @@ pub enum SourceLinkError {
         receiver: Receiver,
         key: AnyName,
     },
+    /// The selected slot has no winner.
     SelectsOutstanding {
         loc: Loc,
         at: At,
         receiver: Receiver,
         key: AnyName,
     },
+    /// The selected winner or a retained contract depends on an outstanding value.
     SelectsOpenMember {
         loc: Loc,
         at: At,

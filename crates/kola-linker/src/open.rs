@@ -49,6 +49,9 @@ impl DeclarationParts for BoundProgram {
 }
 
 /// A provision or retained contract paired with the receiver for its public reads.
+///
+/// The same written origin can be checked in several receivers, producing a
+/// separate definition for each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Definition {
     pub origin: Origin,
@@ -58,8 +61,11 @@ pub struct Definition {
 /// What one module-relevant occurrence denotes in its incoming receiver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
+    /// A resolved public winner or private declaration.
     Definition(Definition),
+    /// A module operand's receiver, fixed during construction.
     Module(Receiver),
+    /// An outstanding value whose contract supplies the type of an internal read.
     Assumption { receiver: Receiver, key: AnyName },
 }
 

@@ -109,7 +109,10 @@ fn written_expr(bound: &BoundProgram, site: DeclarationSite) -> ExprSite {
     bound.module_value(site.tree.site(node))
 }
 
-/// A public member addressed by its receiver and name.
+/// A public slot addressed by its receiver and namespaced key.
+///
+/// A slot can have a [`Definition`](crate::Definition) for its winner and one
+/// for each retained contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Root {
     pub receiver: Receiver,

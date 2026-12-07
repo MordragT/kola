@@ -15,6 +15,10 @@
 //! children. [`Linker::resolve`] opens the declarations required for whole-program
 //! checking, orders their dependencies, and verifies that anchored selections
 //! and the entry file's public `main`, when present, reach no outstanding values.
+//!
+//! Use [`Linker::link`] to run both phases and add diagnostics to a report.
+//! [`ResolvedProgram`] keeps the prepared reads and definition order used by
+//! the typer and lowerer.
 
 mod checking;
 mod diagnostic;
@@ -114,7 +118,11 @@ impl Linker {
         Some((root, self.winner(root.receiver, root.key)?))
     }
 
-    /// A checked forwarder always names a public winner in its saved provider receiver.
+    /// Look up the public winner using the provider and key saved by [`Origin::Forwarded`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the provider or key is absent, or if the slot has no winner.
     pub fn forward_target(&self, provider: Receiver, key: AnyName) -> Definition {
         self.winner(provider, key)
             .expect("generated forwarder has a provider winner")
