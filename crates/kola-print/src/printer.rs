@@ -4,10 +4,12 @@ use bumpalo::{Bump, collections::Vec};
 
 use super::notation::{Notation, NotationRepr};
 
+/// Control indentation and the target width used to resolve layout choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PrintOptions {
+    /// Text written once for each indentation level after a line break.
     pub indentation: &'static str,
-    /// Maximum line width that we'll try to stay within
+    /// Target line width for the fit check.
     pub width: u32,
 }
 
@@ -21,21 +23,25 @@ impl Default for PrintOptions {
 }
 
 impl PrintOptions {
+    /// Use two spaces per indentation level and a target width of 100.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set the text written for each indentation level.
     pub fn with_indentation(mut self, indentation: &'static str) -> Self {
         self.indentation = indentation;
         self
     }
 
+    /// Set the target line width used for layout choices.
     pub fn with_width(mut self, width: u32) -> Self {
         self.width = width;
         self
     }
 }
 
+/// A document fragment paired with the rendering settings it inherits.
 #[derive(Clone, Copy)]
 struct Chunk<'a> {
     notation: &'a Notation<'a>,
@@ -72,6 +78,7 @@ impl<'a> Chunk<'a> {
     }
 }
 
+/// Render a notation into a [`fmt::Write`] sink, resolving choices as it goes.
 pub struct Printer<'a> {
     options: PrintOptions,
     /// Current column position
@@ -83,6 +90,7 @@ pub struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
+    /// Start a rendering pass at column zero.
     pub fn new(notation: &'a Notation<'a>, options: PrintOptions, arena: &'a Bump) -> Self {
         let chunk = Chunk::new(notation);
         let mut chunks = Vec::new_in(arena);
@@ -95,6 +103,10 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// Drain the pending document into `output`.
+    ///
+    /// A write error stops rendering immediately and can leave both the output
+    /// and the printer partway through the document.
     pub fn print(&mut self, output: &mut impl fmt::Write, arena: &'a Bump) -> fmt::Result {
         use NotationRepr::*;
 
@@ -141,6 +153,7 @@ impl<'a> Printer<'a> {
         Ok(())
     }
 
+    /// Check the candidate and any pending text up to the next line break.
     fn fits(&self, chunk: Chunk<'a>, arena: &'a Bump) -> bool {
         use NotationRepr::*;
 
@@ -181,6 +194,7 @@ impl<'a> Printer<'a> {
                     if chunk.flat {
                         stack.push(chunk.with_notation(a))
                     } else {
+                        // The fallback gives later choices their shortest first line.
                         stack.push(chunk.with_notation(b))
                     }
                 }

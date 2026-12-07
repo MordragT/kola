@@ -1,37 +1,24 @@
-//! Procedural macros for the kola-print crate.
+//! Derive the formatting implementations used by `kola-print`.
 //!
-//! This crate provides the `Notate` derive macro, which generates
-//! `impl Notate<'a, T> for Cx` for a user-provided context type `Cx`.
+//! The `Notate` derive implements the formatting trait for a caller-supplied
+//! context. The context can format child values, and attributes control how
+//! individual fields appear. The parent crate re-exports the derive alongside
+//! the trait and shows a complete rendering example.
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
 
 mod notate;
 
-/// Derive macro that generates a `Notate` implementation for a context type.
+/// Generates a `Notate` implementation for the context type specified by
+/// `#[notate(with = Context)]`.
 ///
-/// The context type is provided via the required `#[notate(with = ...)]`
-/// attribute. The generated impl is `impl<'a> Notate<'a, T> for Cx`.
+/// Set the heading with `#[notate(name = "Name", color = "red")]`. The default
+/// heading is the type name in bright blue.
 ///
-/// # Example
-///
-/// ```rust
-/// #[derive(Notate)]
-/// #[notate(with = TreePrinter, color = "blue")]
-/// struct ListExpr(#[notate(skip)] SliceId<Expr>);
-/// ```
-///
-/// # Type Attributes
-///
-/// - `#[notate(with = "Cx")]` - The context type implementing `Notate` (required)
-/// - `#[notate(color = "red")]` - Set the head color (default: "bright_blue")
-/// - `#[notate(name = "CustomName")]` - Custom display name
-///
-/// # Field Attributes
-///
-/// - `#[notate(skip)]` - Skip this field in output
-/// - `#[notate(display)]` - Use Display trait instead of Debug
-/// - `#[notate(custom = "function_name")]` - Use custom formatter function
+/// Named fields support `skip`, `display`, and `custom = "function_name"` in
+/// their `#[notate(...)]` attributes. By default, the macro calls the context's
+/// `Notate` implementation for the field type.
 #[proc_macro_derive(Notate, attributes(notate))]
 pub fn derive_notate(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

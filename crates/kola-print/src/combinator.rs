@@ -1,3 +1,5 @@
+//! Helpers for assembling and formatting notation fragments.
+
 use bumpalo::{
     Bump,
     collections::{CollectIn, String, Vec},
@@ -7,6 +9,7 @@ use std::fmt::{self, Write};
 
 use crate::notation::{Arena, Notation};
 
+/// Concatenate a fragment with itself a requested number of times.
 pub trait Repeat<'a> {
     fn repeat(self, n: usize, arena: &'a Bump) -> Notation<'a>;
 }
@@ -17,6 +20,7 @@ impl<'a> Repeat<'a> for Notation<'a> {
     }
 }
 
+/// Use an optional fragment as-is, substituting empty notation for `None`.
 pub trait OrNot<'a> {
     fn or_not(self, arena: &'a Bump) -> Notation<'a>;
 }
@@ -30,8 +34,9 @@ impl<'a> OrNot<'a> for Option<Notation<'a>> {
     }
 }
 
+/// Concatenate a slice, array, or arena vector of fragments.
 pub trait ConcatIn<'a> {
-    /// Combine all notations into one notation,
+    /// Combine the fragments in their original order.
     fn concat_in(self, arena: &'a Bump) -> Notation<'a>;
 }
 
@@ -54,8 +59,9 @@ impl<'a, const N: usize> ConcatIn<'a> for [Notation<'a>; N] {
     }
 }
 
+/// Transform and concatenate a sequence of notation fragments.
 pub trait ConcatMap<'a> {
-    /// Combine all notations into one notation, mapping each element with f.
+    /// Apply `f` to each fragment in iteration order and concatenate the results.
     fn concat_map<F>(self, f: F, arena: &'a Bump) -> Notation<'a>
     where
         F: FnMut(Notation<'a>) -> Notation<'a>;
@@ -74,8 +80,9 @@ where
     }
 }
 
+/// Join a sequence of fragments with a separator.
 pub trait ConcatBy<'a> {
-    /// Combine all notations into one notation, separated by sep.
+    /// Insert `sep` between successive fragments. An empty sequence yields empty notation.
     fn concat_by(self, sep: Notation<'a>, arena: &'a Bump) -> Notation<'a>;
 }
 
@@ -111,6 +118,9 @@ pub trait Gather<'a> {
 //     }
 // }
 
+/// Format a [`fmt::Display`] value as an arena-backed text fragment.
+///
+/// The value's display text should be a single line.
 pub trait DisplayIn {
     fn display_in<'a>(&self, arena: &'a Bump) -> Notation<'a>
     where
@@ -121,6 +131,7 @@ pub trait DisplayIn {
         arena.notate(s.into_bump_str())
     }
 
+    /// Apply `style` when formatting the value.
     fn display_with_in<'a>(&self, style: Style, arena: &'a Bump) -> Notation<'a>
     where
         Self: fmt::Display,
