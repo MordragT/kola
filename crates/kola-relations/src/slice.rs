@@ -4,6 +4,7 @@ use std::marker::PhantomData;
 
 // TODO: make `SliceId` statically non-empty (`NonZeroU32` length) and use
 // `Option<SliceId<T>>` for the empty case.
+
 /// A typed range representing a contiguous range of `Id<T>` values.
 /// This replaces `Vec<Id<T>>` in node structs.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -108,7 +109,7 @@ impl<T> SliceId<T> {
     }
 }
 
-/// A container managing contiguous slices of `Id<T>` inside a single allocation.
+/// Stores contiguous slices of `Id<T>` in a shared backing vector.
 #[derive(Debug, Clone, Default)]
 pub struct SliceStorage(Vec<u32>);
 
@@ -118,11 +119,14 @@ impl SliceStorage {
         Self::default()
     }
 
+    /// Record the current allocation boundary for a later [`Self::restore`].
     #[inline]
     pub fn checkpoint(&self) -> usize {
         self.0.len()
     }
 
+    /// Truncate to an earlier checkpoint from this store.
+    /// Discard slice IDs created in the truncated suffix, whose offsets can be reused.
     #[inline]
     pub fn restore(&mut self, cp: usize) {
         self.0.truncate(cp);

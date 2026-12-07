@@ -4,6 +4,7 @@ use crate::query::{FilterQuery, Plan, Query, ScanOneQuery, Traversal};
 use crate::relation::{SliceRelation, TotalRelationMut};
 use crate::slice::SliceId;
 
+/// A query plan that can test a row directly while it is borrowed for mutation.
 pub trait RowFilter: Plan<Src = <Self as Plan>::Target> {
     fn matches(&self, value: &<Self as Plan>::Target) -> bool;
 }
@@ -23,6 +24,7 @@ impl<P: RowFilter, F: Fn(&P::Target) -> bool> RowFilter for FilterQuery<P, F> {
 }
 
 impl<P: RowFilter> Query<P> {
+    /// Update the row at `id` if it matches. Return `1` for an update or `0` otherwise.
     #[inline]
     pub fn update_id<Ctx, F>(self, ctx: &mut Ctx, id: Id<P::Target>, mut f: F) -> usize
     where
@@ -38,6 +40,7 @@ impl<P: RowFilter> Query<P> {
         }
     }
 
+    /// Update each matching row in the relation and return the number of updates.
     #[inline]
     pub fn update_all<Ctx, F>(self, ctx: &mut Ctx, mut f: F) -> usize
     where
@@ -54,6 +57,7 @@ impl<P: RowFilter> Query<P> {
         updated
     }
 
+    /// Replace `scratch` with the slice's IDs, update the matching rows, and return the count.
     #[inline]
     // TODO: remove once callers use `SliceRelationMut::get_slice_mut` directly.
     pub fn update_with_scratch<Ctx, F>(
@@ -83,6 +87,7 @@ impl<P: RowFilter> Query<P> {
 }
 
 impl<P: Plan> Query<P> {
+    /// Replace `out` with the target IDs reached by the query and return their count.
     #[inline]
     pub fn select_ids<'ctx, Ctx, I>(
         self,
@@ -108,6 +113,7 @@ impl<P: Plan> Query<P> {
     }
 }
 
+/// Update the given IDs in order and return the number of updates.
 #[inline]
 pub fn update_ids<Ctx, T: 'static, F>(ctx: &mut Ctx, ids: &[Id<T>], mut f: F) -> usize
 where
@@ -120,6 +126,10 @@ where
     ids.len()
 }
 
+/// Run a query against `read`, update the matching rows in `write`, and return the count.
+///
+/// Every selected ID must identify a corresponding row in `write`. If several
+/// seeds reach the same target ID, its row is updated once per match.
 #[inline]
 pub fn update_split<'read, Read, Write, P, I, F>(
     query: Query<P>,

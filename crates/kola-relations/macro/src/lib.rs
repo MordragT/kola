@@ -1,3 +1,10 @@
+//! Derive implementations for the typed storage traits in `kola-relations`.
+//!
+//! `RelationStorage` delegates relation operations to fields marked
+//! `#[relation]`. `Merge` combines the marked columns, and `TryCast` extracts
+//! typed node IDs from matching enum variants. Use the re-exports in the parent
+//! crate alongside the corresponding traits.
+
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{DeriveInput, Type, parse_macro_input};
@@ -88,6 +95,8 @@ fn classify_container(ty: &Type) -> Option<Container> {
     }
 }
 
+/// Derive `TryCast<T>` for enum variants with a single `Id<T>` field.
+/// Use one such variant per target type.
 #[proc_macro_derive(TryCast)]
 pub fn derive_try_cast(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -134,6 +143,8 @@ fn derive_try_cast_for_enum(enum_name: &syn::Ident, data_enum: &syn::DataEnum) -
     expanded.into()
 }
 
+/// Delegate a struct's relation operations to fields marked `#[relation]`.
+/// Recognizes `Vec`, `SideVec`, `MaybeVec`, and `SideMap` storage.
 #[proc_macro_derive(RelationStorage, attributes(relation))]
 pub fn derive_relation_storage(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -388,7 +399,7 @@ pub fn derive_relation_storage(input: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-/// Generate a [`kola_relations::Merge`] impl that merges every `#[relation]`
+/// Generate a `kola_relations::Merge` impl that merges every `#[relation]`
 /// column.
 ///
 /// Every marked field must implement `Merge`, which the relation containers

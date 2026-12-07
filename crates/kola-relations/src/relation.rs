@@ -9,7 +9,11 @@ pub trait RelationIds<K: 'static> {
     fn ids(&self) -> Self::Ids<'_>;
 }
 
-/// Sparse/Optional Read Access: Map `Id<K>` to `Option<&V>`.
+/// Read a value that can be absent for an `Id<K>`.
+///
+/// A tuple context takes total rows from its first element. For optional
+/// lookups it searches the remaining elements left to right and returns the
+/// first value found. For example, `(rows, local, base)` gives `local` priority.
 pub trait PartialRelation<K: 'static, V: 'static> {
     fn get_opt(&self, id: Id<K>) -> Option<&V>;
 }
@@ -29,8 +33,10 @@ pub trait Merge: Sized {
     fn merge(&mut self, other: Self);
 }
 
-/// Dense/Guaranteed Read Access: Map `Id<K>` directly to `&V` without branching,
-/// with support for high-performance direct row iteration.
+/// Read a value for every ID in the domain given by [`RelationIds`].
+///
+/// Callers can look up an ID directly or iterate over IDs and values together
+/// with [`Self::rows`].
 pub trait TotalRelation<K: 'static, V: 'static>: RelationIds<K> {
     fn get(&self, id: Id<K>) -> &V;
 
@@ -42,8 +48,7 @@ pub trait TotalRelation<K: 'static, V: 'static>: RelationIds<K> {
     fn rows(&self) -> Self::Rows<'_>;
 }
 
-/// Dense/Guaranteed Mutable Access: Map `Id<K>` to `&mut V` for in-place modifications,
-/// with support for high-performance direct mutable row iteration.
+/// Modify values in a [`TotalRelation`] by ID or by iterating over its rows.
 pub trait TotalRelationMut<K: 'static, V: 'static>: TotalRelation<K, V> {
     fn get_mut(&mut self, id: Id<K>) -> &mut V;
 

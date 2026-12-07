@@ -7,7 +7,7 @@ use crate::slice::SliceId;
 
 use super::{Plan, Query, ScanOneQuery, SliceTraversal, Traversal};
 
-/// The single execution boundary for query plans.
+/// Execute a prepared query or a batch of queries against a supplied context.
 pub trait Run<'ctx, Ctx> {
     type Output;
 
@@ -68,30 +68,35 @@ impl_run_tuple!(A:0, B:1, C:2, D:3, E:4, F:5, G:6, H:7, I:8, J:9, K:10, L:11, M:
 impl_run_tuple!(A:0, B:1, C:2, D:3, E:4, F:5, G:6, H:7, I:8, J:9, K:10, L:11, M:12, N:13, O:14);
 impl_run_tuple!(A:0, B:1, C:2, D:3, E:4, F:5, G:6, H:7, I:8, J:9, K:10, L:11, M:12, N:13, O:14, P:15);
 
+/// A prepared read that returns the query's value.
 #[derive(Clone, Copy)]
 pub struct Get<P: Plan> {
     plan: P,
     seed: Id<P::Src>,
 }
 
+/// A prepared read that returns the target ID.
 #[derive(Clone, Copy)]
 pub struct GetId<P: Plan> {
     plan: P,
     seed: Id<P::Src>,
 }
 
+/// A prepared read that returns the target ID and the query's value.
 #[derive(Clone, Copy)]
 pub struct GetRow<P: Plan> {
     plan: P,
     seed: Id<P::Src>,
 }
 
+/// A prepared read that returns the ID of a stored slice.
 #[derive(Clone, Copy)]
 pub struct GetSliceId<P: Plan> {
     plan: P,
     seed: Id<P::Src>,
 }
 
+/// A prepared read that returns the borrowed slice of target IDs.
 #[derive(Clone, Copy)]
 pub struct GetSliceElements<P: Plan> {
     plan: P,

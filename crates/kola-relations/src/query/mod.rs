@@ -21,7 +21,7 @@ pub struct Query<P, S = ()> {
     seed: S,
 }
 
-/// Helper starter function for constructing a seedless relational query plan.
+/// Start a query whose source IDs will be supplied at execution time.
 #[inline]
 pub fn query<T: 'static>() -> Query<ScanOneQuery<T>, ()> {
     Query {
@@ -67,7 +67,7 @@ impl<P: Plan, S> Query<P, S> {
         f(self)
     }
 
-    /// Monadic combinator: Filter target values
+    /// Keep the current row when it passes `predicate`. A failed test yields `None`.
     #[inline]
     pub fn filter<F>(self, predicate: F) -> Query<FilterQuery<P, F>, S>
     where
@@ -97,7 +97,7 @@ impl<P: Plan, S> Query<P, S> {
         self.map(|plan| ExpectQuery { plan })
     }
 
-    /// Monadic combinator: Project a single target ID
+    /// Follow the ID returned by `projector` to use that row as the new target.
     #[inline]
     pub fn project<U: 'static, F>(self, projector: F) -> Query<ProjectQuery<P, U, F>, S>
     where
@@ -126,7 +126,7 @@ impl<P: Plan, S> Query<P, S> {
         })
     }
 
-    /// Monadic combinator: Project a slice of target IDs
+    /// Follow a slice ID returned by `projector` to select a list of target IDs.
     #[inline]
     pub fn project_slice<U: 'static, F>(self, projector: F) -> Query<ProjectSliceQuery<P, U, F>, S>
     where
@@ -139,7 +139,7 @@ impl<P: Plan, S> Query<P, S> {
         })
     }
 
-    /// Monadic combinator: Project an optional target ID
+    /// Follow the ID returned by `projector`, yielding `None` if the ID is absent.
     #[inline]
     pub fn project_opt<U: 'static, F>(self, projector: F) -> Query<ProjectOptQuery<P, U, F>, S>
     where
@@ -168,7 +168,8 @@ impl<P: Plan, S> Query<P, S> {
         })
     }
 
-    /// Monadic combinator: Inner join metadata
+    /// Join optional metadata on the current target ID. If the ID has no
+    /// metadata, the whole query result for that seed is `None`.
     #[inline]
     pub fn with<M: 'static>(self) -> Query<WithQuery<P, M>, S> {
         self.map(|plan| WithQuery {
@@ -177,7 +178,8 @@ impl<P: Plan, S> Query<P, S> {
         })
     }
 
-    /// Monadic combinator: Required metadata join
+    /// Join metadata from a total relation on the current target ID.
+    /// The query keeps its existing result presence.
     #[inline]
     pub fn with_required<M: 'static>(self) -> Query<WithRequiredQuery<P, M>, S> {
         self.map(|plan| WithRequiredQuery {
@@ -186,7 +188,8 @@ impl<P: Plan, S> Query<P, S> {
         })
     }
 
-    /// Monadic combinator: Left join metadata
+    /// Keep the current row and attach its metadata as `Option<&M>`.
+    /// The query keeps its existing result presence.
     #[inline]
     pub fn left_join<M: 'static>(self) -> Query<LeftJoinQuery<P, M>, S> {
         self.map(|plan| LeftJoinQuery {
@@ -195,7 +198,7 @@ impl<P: Plan, S> Query<P, S> {
         })
     }
 
-    /// Monadic combinator: Anti-join metadata
+    /// Keep the current row only when lookup by its target ID finds no metadata.
     #[inline]
     pub fn without<M: 'static>(self) -> Query<WithoutQuery<P, M>, S> {
         self.map(|plan| WithoutQuery {

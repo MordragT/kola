@@ -5,7 +5,8 @@ use crate::relation::SliceRelation;
 use crate::slice::SliceId;
 
 impl<P: Plan> Query<P, ()> {
-    /// Executes the plan from many seed ids.
+    /// Execute the plan lazily for each seed ID in input order.
+    /// Optional plans yield an `Option` per seed. Use `flatten` to skip absent values.
     #[inline]
     pub fn iter<'ctx, Ctx, I>(
         self,
@@ -45,7 +46,8 @@ impl<P: Plan> Query<P, ()> {
         })
     }
 
-    /// Executes the plan from many seed ids and yields target IDs with values.
+    /// Execute the plan lazily and yield each target ID with its value.
+    /// Optional plans yield an `Option` per seed. Use `flatten` to skip absent rows.
     #[inline]
     pub fn iter_rows<'ctx, Ctx, I>(
         self,

@@ -1,5 +1,9 @@
 use std::marker::PhantomData;
 
+/// A typed row index in its owning store.
+///
+/// IDs carry the row type and index. Use them with the store that assigned them
+/// or with a side table keyed by that store's IDs.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[repr(transparent)]
 pub struct Id<T: ?Sized> {
@@ -73,12 +77,14 @@ impl<T> Id<T> {
         }
     }
 
+    /// Wrap an index. The caller supplies an index valid for the intended store.
     #[inline]
     pub fn new(id: u32) -> Self {
         Self { id, t: PhantomData }
     }
 }
 
+/// An iterator over a contiguous range of typed row IDs.
 pub struct IdIter<T> {
     current: u32,
     end: u32,
@@ -86,6 +92,7 @@ pub struct IdIter<T> {
 }
 
 impl<T> IdIter<T> {
+    /// Iterate over `start..end`. Requires `start <= end`.
     #[inline]
     pub fn new(start: u32, end: u32) -> Self {
         Self {

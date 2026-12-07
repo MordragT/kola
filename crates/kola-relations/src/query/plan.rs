@@ -5,8 +5,8 @@ use crate::presence::{Optional, Presence, Required};
 use crate::relation::{PartialRelation, SliceRelation, TotalRelation};
 use crate::slice::SliceId;
 
-/// Conversion trait for attempting to extract/project a child ID of a specific type.
-/// Implemented by the compiler AST crate.
+/// Try to extract a child ID of a specific type from a row.
+/// Kola's syntax tree uses this to select concrete variants of a node enum.
 pub trait TryCast<Target: 'static> {
     fn try_cast(&self) -> Option<Id<Target>>;
 }
@@ -42,10 +42,17 @@ pub trait SliceTraversal<'ctx, Ctx>: Plan {
     ) -> <<Self as Plan>::Presence as Presence>::Wrap<SliceId<<Self as Plan>::Target>>;
 }
 
+/// Describes the source, target, and result shape of a query step.
+///
+/// [`Traversal`] and [`SliceTraversal`] execute plans against compatible stores.
 pub trait Plan {
+    /// Row type of the ID that starts the query.
     type Src: 'static;
+    /// Row type of the ID reached by the query.
     type Target: 'static;
+    /// Whether executing the query yields a required or optional result.
     type Presence: Presence;
+    /// Payload of a present result, such as a row reference or a joined tuple.
     type Value<'a>: Copy + Clone + 'a;
 }
 
