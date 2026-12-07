@@ -37,7 +37,7 @@
         }) in
         (list_reverse mapped),
 
-    # Build a range [1, 2, ..., n] as a list
+    # Build a range [0, 1, ..., n - 1] as a list
     range = fn n =>
         let reversed = (num_rec {
             num = n,
@@ -45,7 +45,7 @@
             step = fn s =>
                 (list_prepend { head = s.head, tail = s.acc }),
         }) in
-        reversed,
+        (list_reverse reversed),
 
     # --- main benchmark ---
     #

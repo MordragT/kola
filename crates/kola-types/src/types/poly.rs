@@ -7,10 +7,17 @@ use serde::{Deserialize, Serialize};
 use super::{LabelOrVar, MonoType, Row, TypeConversionError, TypeVar, Typed};
 use crate::{kind::Kind, subst::Substitution};
 
-/// Polytype
-/// Types that contains variable bound by zero or more forall
-/// Polymorphic types (e.g. `∀α. α → α`, `∀α. ∀β. α → β`)
-/// https://en.wikipedia.org/wiki/Hindley%e2%80%93Milner_type_system#Polytypes
+/// A type scheme with a [`MonoType`] body and zero or more universal quantifiers.
+///
+/// In `forall a . a -> a`, the quantifier binds both occurrences of `a`.
+/// [`PolyType::instantiate`] replaces each bound variable with a fresh one of
+/// the same kind. Separate uses of the same identity function can therefore
+/// specialize to `Num -> Num` and `Bool -> Bool`.
+///
+/// The quantifier list can bind type, row, and label variables. Variables in
+/// the body outside that list stay free across instantiations.
+///
+/// See [Polytypes in the Hindley–Milner type system](https://en.wikipedia.org/wiki/Hindley%e2%80%93Milner_type_system#Polytypes).
 #[derive(Debug, Default, Clone, Hash, Serialize, Deserialize)]
 pub struct PolyType {
     pub forall: Vec<TypeVar>, // forall label l row r a

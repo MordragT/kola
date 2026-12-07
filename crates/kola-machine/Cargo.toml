@@ -17,3 +17,4 @@ derive_more.workspace = true
 camino.workspace = true
 
 [dev-dependencies]
+kola-machine = { path = ".", features = ["fixture"] }

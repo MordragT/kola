@@ -30,7 +30,8 @@ const _: () = assert!(std::mem::size_of::<StandardConfig>() <= 56);
 /// - M is the operation being performed
 /// - γ is the environment (binds free variables)
 /// - κ is the continuation (what to do next)
-/// - κ0 is the forwarding continuation (handlers already tried)
+/// - κ0 is the forwarding continuation. It holds every frame popped from κ
+///   during the handler search, in pop order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OperationConfig {
     /// The operation name being performed
@@ -41,7 +42,9 @@ pub struct OperationConfig {
     pub env: EnvIdx,
     /// κ - Current continuation
     pub cont: Cont,
-    /// κ0 - Forwarding continuation (handlers already tried)
+    /// κ0 - Frames passed during dispatch, including pure frames and skipped handlers.
+    /// When a handler matches, the machine saves them with that handler in a
+    /// [`Resume`](crate::cont::ContFrame::Resume) frame for the clause's return.
     pub forward: Cont,
 }
 

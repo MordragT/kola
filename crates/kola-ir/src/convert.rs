@@ -22,19 +22,21 @@ pub trait TryAsMut<T> {
     fn try_as_mut(&mut self) -> Option<&mut T>;
 }
 
-/// Implements both `TryAsRef` and `TryAsMut` for an enum type
+/// Implements [`TryAsRef`] and [`TryAsMut`] for the listed tuple variants.
 ///
-/// This macro generates implementations for trying to access specific variant types
-/// through references or mutable references.
+/// ```rust
+/// use kola_ir::{convert::TryAsRef, impl_try_as};
 ///
-/// # Example
-/// ```
 /// enum MyEnum {
 ///     Variant1(String),
 ///     Variant2(usize),
 /// }
 ///
 /// impl_try_as!(MyEnum, Variant1(String), Variant2(usize));
+///
+/// let item = MyEnum::Variant1(String::from("name"));
+/// let name: Option<&String> = item.try_as_ref();
+/// assert_eq!(name.map(String::as_str), Some("name"));
 /// ```
 #[macro_export]
 macro_rules! impl_try_as {

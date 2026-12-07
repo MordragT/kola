@@ -30,21 +30,21 @@
         }),
 
     map : forall a . (Num -> a) -> Range -> List a = fn f => fn r =>
-        (num_rec {
+        let reversed = (num_rec {
             num = r.end - r.start,
             base = [],
             step = fn pair => (super::list::prepend (f (pair.head + r.start)) pair.acc)
-        }),
+        }) in (super::list::reverse reversed),
 
     filter : (Num -> Bool) -> Range -> List Num = fn predicate => fn r =>
-        (num_rec {
+        let reversed = (num_rec {
             num = r.end - r.start,
             base = [],
             step = fn pair =>
                 if (predicate (pair.head + r.start))
                 then (super::list::prepend (pair.head + r.start) pair.acc)
                 else pair.acc
-        }),
+        }) in (super::list::reverse reversed),
 
     sum : Range -> Num = fn r =>
         (num_rec {
@@ -54,11 +54,11 @@
         }),
 
     to_list : Range -> List Num = fn r =>
-        (num_rec {
+        let reversed = (num_rec {
             num = r.end - r.start,
             base = [],
             step = fn pair => (super::list::prepend (pair.head + r.start) pair.acc)
-        }),
+        }) in (super::list::reverse reversed),
 
 
     #export fold_stepped : forall a . (a -> Num -> a) -> a -> Num -> Range -> a =

@@ -6,7 +6,7 @@ use kola_combinators::{
     combinator::{Combinator, IterCombinator},
     skip::{skip_delimiters, skip_until},
 };
-use kola_span::{Issue, Located, Report};
+use kola_span::{Diagnostic, Issue, Located, Report};
 use kola_tree::{node::ValueName, prelude::*};
 
 use super::ParseInput;
@@ -298,8 +298,24 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Pat>> for PatCombinator {
                 .allow_trailing()
                 .collect::<Slice<_>>()
                 .throw("Expected pattern or spread in list pattern")
-                .map_to_node(node::ListPat)
-                .to_pat(),
+                .map_with(|elements: SliceId<_>, loc, input: &mut ParseInput<'t>| {
+                    let state = input.state();
+                    let tree = &state.builder;
+                    let mut spreads =
+                        elements.get(tree).iter().copied().filter(|&element| {
+                            matches!(element.get(tree), node::ListElPat::Spread(_))
+                        });
+                    if let (Some(first), Some(duplicate)) = (spreads.next(), spreads.next()) {
+                        let error = Diagnostic::error(
+                            state.span(duplicate),
+                            "Only one spread is allowed in a list pattern",
+                        )
+                        .with_trace_element(state.span(first), "First spread");
+                        state.recovered.add_diagnostic(error);
+                        return state.insert_as::<node::Pat, _>(node::PatError, loc);
+                    }
+                    state.insert_as::<node::Pat, _>(node::ListPat(elements), loc)
+                }),
             Delim::Bracket,
             node::PatError,
         );
@@ -1309,6 +1325,33 @@ mod tests {
             }),
         )
             .run(&builder);
+    }
+
+    #[test]
+    fn duplicate_list_pattern_spread_recovers() {
+        let mut interner = StrInterner::default();
+        let source = "[...first, value, ...second]";
+        let ParseResult {
+            node,
+            builder,
+            recovered,
+            ..
+        } = try_parse_str_with(source, pat_parser(), &mut interner);
+
+        node.query().cast::<node::PatError>().run(&builder);
+        let [diagnostic] = recovered.diagnostics.as_slice() else {
+            panic!("expected one duplicate spread diagnostic: {recovered:?}");
+        };
+        assert_eq!(
+            diagnostic.message,
+            "Only one spread is allowed in a list pattern"
+        );
+        let span = diagnostic.loc.span;
+        assert_eq!(&source[span.start..span.end], "...second");
+        let [(_, first)] = diagnostic.trace.as_slice() else {
+            panic!("expected a trace to the first spread: {diagnostic:?}");
+        };
+        assert_eq!(&source[first.span.start..first.span.end], "...first");
     }
 
     #[test]

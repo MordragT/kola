@@ -1,22 +1,32 @@
 use crate::{id::Id, instr::*, ir::IrView};
 
+/// Traverses IR nodes by following their typed IDs.
+///
+/// Start with [`Self::visit_expr`] at the root expression. Override a `visit_*`
+/// method to inspect a node and call its corresponding `walk_*` method to
+/// continue along its child edges. Shared nodes can be reached from multiple
+/// edges, so a visitor can track visited IDs when it needs to process each node
+/// once.
 pub trait IrVisitor<Ir>
 where
     Ir: IrView,
 {
     type Error;
 
-    // Symbol visitors
+    /// Visit a symbol encountered while walking an instruction.
     fn visit_symbol(&mut self, _symbol: Symbol) -> Result<(), Self::Error> {
         Ok(())
     }
 
-    // Atom visitors
+    /// Visit an atomic operand. The default treats it as a leaf.
+    ///
+    /// To traverse function bodies, read the atom and visit the body of
+    /// [`Atom::Func`] explicitly.
     fn visit_atom(&mut self, _atom: Id<Atom>, _ir: &Ir) -> Result<(), Self::Error> {
         Ok(())
     }
 
-    // Expression visitors
+    /// Read an expression and dispatch to the visit method for its variant.
     fn walk_expr(&mut self, expr: Id<Expr>, ir: &Ir) -> Result<(), Self::Error> {
         match ir.instr(expr) {
             Expr::Ret(ret_expr) => self.visit_ret_expr(ret_expr, ir),
@@ -47,6 +57,7 @@ where
         }
     }
 
+    /// Visit an expression, walking its children by default.
     fn visit_expr(&mut self, expr: Id<Expr>, ir: &Ir) -> Result<(), Self::Error> {
         self.walk_expr(expr, ir)
     }
@@ -112,7 +123,7 @@ where
             next,
         } = handle_expr;
         self.visit_symbol(bind)?;
-        self.visit_atom(source, ir)?;
+        self.visit_expr(source, ir)?;
         self.visit_handler_clause(clause, ir)?;
         self.visit_expr(next, ir)
     }

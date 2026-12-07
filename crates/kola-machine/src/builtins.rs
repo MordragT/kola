@@ -458,7 +458,7 @@ pub fn record_keys(arg: Value, heap: &mut Heap, _ctx: &Ctx) -> Result<Value, Str
     let keys = heap
         .records
         .iter(record)
-        .map(|(k, _)| Value::Str(Some(StringIdx::Static(k))));
+        .map(|(key, _)| Value::Str(heap.strings.interned(key)));
 
     let list = heap.lists.alloc_from_iter(keys);
 
@@ -556,7 +556,11 @@ pub fn str_first(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, String
 
     if let Some(s) = s {
         let first = heap.strings.first(s);
-        Ok(some_variant(Value::Char(first), heap, &ctx.lexicon))
+        Ok(some_variant(
+            Value::Str(Some(StringIdx::unit(first))),
+            heap,
+            &ctx.lexicon,
+        ))
     } else {
         Ok(none_variant(heap, &ctx.lexicon))
     }
@@ -569,7 +573,11 @@ pub fn str_last(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, String>
 
     if let Some(s) = s {
         let last = heap.strings.last(s);
-        Ok(some_variant(Value::Char(last), heap, &ctx.lexicon))
+        Ok(some_variant(
+            Value::Str(Some(StringIdx::unit(last))),
+            heap,
+            &ctx.lexicon,
+        ))
     } else {
         Ok(none_variant(heap, &ctx.lexicon))
     }
@@ -586,21 +594,15 @@ pub fn str_contains(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, Str
     else {
         return Err("str_contains requires 'str' field with a string".to_owned());
     };
-    let Some(Value::Char(c)) = heap
+    let Some(Value::Str(needle)) = heap
         .records
         .get_value(record, ctx.lexicon.label(BuiltinLabel::Value))
     else {
-        return Err("str_contains requires 'value' field with a char".to_owned());
+        return Err("str_contains requires 'value' field with a string".to_owned());
     };
 
-    let result = if let Some(s) = s {
-        let mut buf = [0; 4];
-        let needle: &str = c.encode_utf8(&mut buf);
-        heap.strings.contains(s, needle)
-    } else {
-        false
-    };
-    Ok(Value::Bool(result))
+    let [haystack, needle] = heap.strings.resolve_many([&s, &needle]);
+    Ok(Value::Bool(haystack.get().contains(needle.get())))
 }
 
 pub fn str_at(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, String> {
@@ -630,64 +632,17 @@ pub fn str_at(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, String> {
     };
 
     match heap.strings.at(s, idx) {
-        Some(c) => Ok(some_variant(Value::Char(c), heap, &ctx.lexicon)),
+        Some(c) => Ok(some_variant(
+            Value::Str(Some(StringIdx::unit(c))),
+            heap,
+            &ctx.lexicon,
+        )),
         None => Ok(none_variant(heap, &ctx.lexicon)),
     }
 }
 
-pub fn str_prepend(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, String> {
-    let Value::Record(record) = arg else {
-        return Err("str_prepend requires a record argument".to_owned());
-    };
-
-    let Some(Value::Char(c)) = heap
-        .records
-        .get_value(record, ctx.lexicon.label(BuiltinLabel::Head))
-    else {
-        return Err("str_prepend requires 'head' field with a char".to_owned());
-    };
-    let Some(Value::Str(s)) = heap
-        .records
-        .get_value(record, ctx.lexicon.label(BuiltinLabel::Tail))
-    else {
-        return Err("str_prepend requires 'tail' field with a string".to_owned());
-    };
-
-    if let Some(s) = s {
-        let mut buf = [0; 4];
-        let c: &str = c.encode_utf8(&mut buf);
-        Ok(Value::Str(Some(heap.strings.push_front(s, c))))
-    } else {
-        Ok(Value::Str(Some(StringIdx::unit(c))))
-    }
-}
-
-pub fn str_append(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, String> {
-    let Value::Record(record) = arg else {
-        return Err("str_append requires a record argument".to_owned());
-    };
-
-    let Some(Value::Str(s)) = heap
-        .records
-        .get_value(record, ctx.lexicon.label(BuiltinLabel::Head))
-    else {
-        return Err("str_append requires 'head' field with a string".to_owned());
-    };
-    let Some(Value::Char(c)) = heap
-        .records
-        .get_value(record, ctx.lexicon.label(BuiltinLabel::Tail))
-    else {
-        return Err("str_append requires 'tail' field with a char".to_owned());
-    };
-
-    if let Some(s) = s {
-        let mut buf = [0; 4];
-        let c: &str = c.encode_utf8(&mut buf);
-        Ok(Value::Str(Some(heap.strings.push_back(s, c))))
-    } else {
-        Ok(Value::Str(Some(StringIdx::unit(c))))
-    }
-}
+pub use str_concat as str_append;
+pub use str_concat as str_prepend;
 
 pub fn str_concat(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, String> {
     let Value::Record(record) = arg else {
@@ -720,8 +675,11 @@ pub fn str_concat(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, Strin
 // These return MachineState directly because they interact with the
 // continuation stack and environment.
 
-// list_rec([], base, step) = base
-// list_rec([head, ...tail], base, step) = step(head, list_rec(tail, base, step))
+// list_rec([], acc, step) = acc
+// list_rec([head, ...tail], acc, step) = list_rec(tail, step({ acc, head }), step)
+//
+// Start with base and visit the list from head to tail. Each step receives the
+// current accumulator and element. Its return value becomes the next accumulator.
 pub fn list_rec(
     bind: Symbol,
     arg: Value,
@@ -797,6 +755,7 @@ pub fn list_rec(
     })
 }
 
+/// Fold over the indices from zero up to the supplied count.
 pub fn num_rec(
     bind: Symbol,
     arg: Value,
@@ -831,7 +790,7 @@ pub fn num_rec(
         return MachineState::Error("num_rec requires 'step' field with a func".to_owned());
     };
 
-    if n <= 0.0 {
+    if n.is_finite() && n <= 0.0 {
         // Empty number — bind base directly, go to next
         let env = heap.envs.insert(env, bind, base);
         return MachineState::Standard(StandardConfig {
@@ -841,13 +800,21 @@ pub fn num_rec(
         });
     }
 
+    // Every index passed to the step must be exactly representable as a Num.
+    let Some(end) = to_usize_exact(n).filter(|_| n <= (1_u64 << f64::MANTISSA_DIGITS) as f64)
+    else {
+        return MachineState::Error(
+            "num_rec requires an exactly representable integer count".to_owned(),
+        );
+    };
+
     // Create a pure continuation frame for the next expression
     let pure_frame = ContFrame::pure(bind, next, env);
     cont.push(pure_frame);
 
     // Create a primitive recursion frame
-    if n >= 2.0 {
-        let rec_frame = ContFrame::num_rec(n - 2.0, step);
+    if end > 1 {
+        let rec_frame = ContFrame::num_rec(1, end, step);
         cont.push(rec_frame);
     }
 
@@ -858,7 +825,7 @@ pub fn num_rec(
 
     // Create argument for the step function
     let acc = (ctx.lexicon.label(BuiltinLabel::Acc), base);
-    let head = (ctx.lexicon.label(BuiltinLabel::Head), Value::Num(n - 1.0));
+    let head = (ctx.lexicon.label(BuiltinLabel::Head), Value::Num(0.0));
     let record = heap.records.alloc_fixed([acc, head]);
 
     let env = heap.envs.insert(env, param, Value::Record(record));
@@ -892,14 +859,14 @@ pub fn record_rec(
 
     let Some(base) = heap
         .records
-        .get_value(record, ctx.lexicon.label(BuiltinLabel::Base))
+        .get_value(outer, ctx.lexicon.label(BuiltinLabel::Base))
     else {
         return MachineState::Error("record_rec requires 'base' field".to_owned());
     };
 
     let Some(Value::Closure(step)) = heap
         .records
-        .get_value(record, ctx.lexicon.label(BuiltinLabel::Step))
+        .get_value(outer, ctx.lexicon.label(BuiltinLabel::Step))
     else {
         return MachineState::Error("record_rec requires 'step' field with a func".to_owned());
     };
@@ -918,7 +885,7 @@ pub fn record_rec(
 
     let key = (
         ctx.lexicon.label(BuiltinLabel::Key),
-        Value::Str(Some(StringIdx::Static(first.0))),
+        Value::Str(heap.strings.interned(first.0)),
     );
     let val = (ctx.lexicon.label(BuiltinLabel::Value), first.1);
     let head = heap.records.alloc_fixed([key, val]);
@@ -969,7 +936,7 @@ pub fn str_rec(
         .records
         .get_value(record, ctx.lexicon.label(BuiltinLabel::Str))
     else {
-        return MachineState::Error("str_rec requires 's' field with a string".to_owned());
+        return MachineState::Error("str_rec requires 'str' field with a string".to_owned());
     };
 
     let Some(base) = heap
@@ -996,7 +963,7 @@ pub fn str_rec(
         });
     };
 
-    let (head, tail) = heap.strings.pop_front(s);
+    let (head, tail) = heap.strings.split_front(s);
 
     // Create a pure continuation frame for the next expression
     let pure_frame = ContFrame::pure(bind, next, env);
@@ -1015,7 +982,10 @@ pub fn str_rec(
 
     // Create argument for the step function
     let acc = (ctx.lexicon.label(BuiltinLabel::Acc), base);
-    let head = (ctx.lexicon.label(BuiltinLabel::Head), Value::Char(head));
+    let head = (
+        ctx.lexicon.label(BuiltinLabel::Head),
+        Value::Str(Some(head)),
+    );
     let record = heap.records.alloc_fixed([acc, head]);
 
     let env = heap.envs.insert(env, param, Value::Record(record));

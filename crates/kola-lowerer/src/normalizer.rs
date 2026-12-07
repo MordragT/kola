@@ -41,6 +41,7 @@ pub(crate) struct Inputs<'a> {
 }
 
 impl<'a> Inputs<'a> {
+    /// Index the prepared reads and start with fresh maps for this body's local bindings.
     pub(crate) fn new(
         bindings: &'a ModuleBindings,
         reads: &'a [(ReferenceId, Target)],
@@ -110,6 +111,11 @@ impl<'a> Inputs<'a> {
 
 // https://matt.might.net/articles/cps-conversion/
 
+/// Builds IR for a source expression given a result binding and a successor.
+///
+/// At the start of a visit, `hole` is the symbol that receives the result and
+/// `next` is the instruction that follows it. The visit prepends instructions
+/// and leaves their entry in `next`.
 #[derive(Debug)]
 pub(crate) struct Normalizer<'a, 'p, Node> {
     root_id: TreeId<Node>,
@@ -120,6 +126,7 @@ pub(crate) struct Normalizer<'a, 'p, Node> {
 }
 
 impl<'a, 'p, Node> Normalizer<'a, 'p, Node> {
+    /// Set up a visit that binds the root expression's result to `hole`.
     pub(crate) fn new(
         root_id: TreeId<Node>,
         next: InstrId<ir::Expr>,
@@ -146,8 +153,10 @@ impl<'a, 'p, Node> Normalizer<'a, 'p, Node> {
         self.next = self.builder.add(next);
     }
 
-    /// Run a nested normalization with fresh state, then restore original state
-    /// Returns the normalized expression
+    /// Build a nested computation with its own result symbol and return instruction.
+    ///
+    /// Restore the enclosing result binding and successor before returning the
+    /// nested computation's entry.
     fn with_fresh_context<M: 'static, F>(&mut self, tree: &Tree<M>, f: F) -> InstrId<ir::Expr>
     where
         F: FnOnce(&mut Self, &Tree<M>) -> ControlFlow<!>,
@@ -178,6 +187,7 @@ impl<'a, 'p, Node> Normalizer<'a, 'p, Node> {
         result
     }
 
+    /// Normalize the root and return the entry instruction of the generated IR.
     pub(crate) fn run<M: 'static>(mut self, tree: &Tree<M>) -> InstrId<ir::Expr>
     where
         TreeId<Node>: Visitable<M>,
@@ -347,7 +357,7 @@ impl<Node, M: 'static> Visitor<M> for Normalizer<'_, '_, Node> {
     }
 
     // normalize((e0 e1), hole, ctx) =
-    // normalize(e1,x, normalize(e0,f, let hole = (f x) in ctx))
+    // normalize(e0,f, normalize(e1,x, let hole = (f x) in ctx))
     fn visit_call_expr(
         &mut self,
         id: TreeId<node::CallExpr>,
@@ -388,12 +398,10 @@ impl<Node, M: 'static> Visitor<M> for Normalizer<'_, '_, Node> {
     ) -> ControlFlow<Self::BreakValue> {
         let node::HandleExpr { source, clauses } = id.get(tree);
 
-        // Create a fresh symbol and atom for the source
-        let source_sym = self.inputs.symbols.fresh();
-        let source_atom = self.builder.add(ir::Atom::Symbol(source_sym));
-
         let mut next = None;
 
+        // Each clause body needs its own `with_fresh_context`.
+        // Its `RetExpr` is how the clause returns a value to the suspended `do`.
         for clause_id in clauses.get(tree).iter().copied().rev() {
             let node::HandlerClause { op, param, body } = *clause_id.get(tree);
 
@@ -420,18 +428,18 @@ impl<Node, M: 'static> Visitor<M> for Normalizer<'_, '_, Node> {
 
         let clause = next.expect("HandleExpr should have at least one clause");
 
+        let source = self.with_fresh_context(tree, |this, tree| this.visit_expr(*source, tree));
+
         // Create the handle expression context and set continuation
         let handle_expr = self.builder.add(ir::Expr::Handle(ir::HandleExpr {
             bind: self.hole,
-            source: source_atom,
+            source,
             clause,
             next: self.next,
         }));
         self.next = handle_expr;
 
-        // Normalize in reverse order (CPS style)
-        self.hole = source_sym;
-        self.visit_expr(*source, tree)
+        ControlFlow::Continue(())
     }
 
     fn visit_do_expr(
@@ -869,8 +877,7 @@ impl<Node, M: 'static> Visitor<M> for Normalizer<'_, '_, Node> {
                 }));
 
             let mut pat_normalizer = PatternNormalizer::new(
-                result_hole, // result binding
-                source_sym,  // value being matched
+                source_sym,
                 on_success,
                 on_failure,
                 self.inputs,
@@ -897,9 +904,13 @@ impl<Node, M: 'static> Visitor<M> for Normalizer<'_, '_, Node> {
     }
 }
 
+/// Builds a pattern's tests and bindings from its success and failure targets.
+///
+/// Each visit prepends steps to the success path and leaves its entry in
+/// `on_success`. A failed test follows `on_failure` to the next alternative or
+/// the terminal failure.
 #[derive(Debug)]
 struct PatternNormalizer<'a, 'p> {
-    hole: ir::Symbol,   // Where case result goes
     source: ir::Symbol, // What we're matching against
     on_success: InstrId<ir::PatternMatcher>,
     on_failure: InstrId<ir::PatternMatcher>,
@@ -908,8 +919,8 @@ struct PatternNormalizer<'a, 'p> {
 }
 
 impl<'a, 'p> PatternNormalizer<'a, 'p> {
+    /// Set up matching for a source value with the given successor targets.
     fn new(
-        hole: ir::Symbol,
         source: ir::Symbol,
         on_success: InstrId<ir::PatternMatcher>,
         on_failure: InstrId<ir::PatternMatcher>,
@@ -917,7 +928,6 @@ impl<'a, 'p> PatternNormalizer<'a, 'p> {
         builder: &'a mut IrBuilder,
     ) -> Self {
         Self {
-            hole,
             source,
             on_success,
             on_failure,
@@ -935,9 +945,7 @@ impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
         _id: TreeId<node::AnyPat>,
         _tree: &Tree<M>,
     ) -> ControlFlow<Self::BreakValue> {
-        // No testing nor extraction needed
-        // Not even a symbol needed so maybe just do nothing here ?
-
+        // A wildcard goes straight to the success target.
         ControlFlow::Continue(())
     }
 
@@ -948,7 +956,6 @@ impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
     ) -> ControlFlow<Self::BreakValue> {
         let bind = self.inputs.local(id.get(tree).0);
 
-        // Here is the correct place to extract, probably not elsewhere
         self.on_success = self.builder.add(ir::PatternMatcher::Identity(ir::Identity {
             bind,
             source: self.source,
@@ -957,21 +964,12 @@ impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
 
         ControlFlow::Continue(())
     }
+
     fn visit_literal_pat(
         &mut self,
         id: TreeId<node::LiteralPat>,
         tree: &Tree<M>,
     ) -> ControlFlow<Self::BreakValue> {
-        // I think I should actually only create ExtractIdentity in the bind pat
-        // LiteralPat are only tests anyway and will never be doing any binding
-        // self.on_success =
-        //     self.builder
-        //         .add(ir::PatternMatcher::ExtractIdentity(ir::ExtractIdentity {
-        //             bind: self.hole,
-        //             source: self.source,
-        //             next: self.on_success,
-        //         }));
-
         self.on_success = match *id.get(tree) {
             node::LiteralPat::Unit => self.builder.add(ir::PatternMatcher::IsUnit(ir::IsUnit {
                 source: self.source,
@@ -1082,11 +1080,7 @@ impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
                     tails.push(el);
                     source = head_list;
                 }
-                node::ListElPat::Spread(_) => {
-                    // There should only be one spread,
-                    // TODO handle gracefully somewhere else
-                    panic!("Only one spread allowed in list patterns");
-                }
+                node::ListElPat::Spread(_) => unreachable!("the parser rejects duplicate spreads"),
             }
         }
 
@@ -1109,7 +1103,6 @@ impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
         {
             // Create nested pattern normalizer for this element
             let mut nested_normalizer = PatternNormalizer::new(
-                self.hole,
                 tail,
                 self.on_success,
                 self.on_failure,
@@ -1141,7 +1134,6 @@ impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
         {
             // Create nested pattern normalizer for this element
             let mut nested_normalizer = PatternNormalizer::new(
-                self.hole,
                 head,
                 self.on_success,
                 self.on_failure,
@@ -1198,7 +1190,6 @@ impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
         ControlFlow::Continue(())
     }
 
-    // TODO this is a weird implementation maybe record patterns need a different design
     fn visit_record_pat(
         &mut self,
         id: TreeId<node::RecordPat>,
@@ -1206,6 +1197,7 @@ impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
     ) -> ControlFlow<Self::BreakValue> {
         let node::RecordPat { fields, .. } = id.get(tree);
 
+        // Type checking requires every named field in the source record type.
         // Build the chain backwards, starting from the final success
         let mut current_success = self.on_success;
 
@@ -1222,7 +1214,6 @@ impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
 
                 // Create nested pattern normalizer for the field pattern
                 let mut nested_normalizer = PatternNormalizer::new(
-                    self.hole,
                     field_sym,
                     current_success,
                     self.on_failure,
@@ -1257,17 +1248,6 @@ impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
                             next: current_success,
                         }));
             }
-
-            // TODO not needed ?
-            // // Add field existence check
-            // current_success =
-            //     self.builder
-            //         .add(ir::PatternMatcher::RecordHasField(ir::RecordHasField {
-            //             source: self.source,
-            //             field,
-            //             on_success: current_success,
-            //             on_failure: self.on_failure,
-            //         }));
         }
 
         // Add IsRecord test (happens first)
@@ -1309,12 +1289,9 @@ impl<M: 'static> Visitor<M> for PatternNormalizer<'_, '_> {
             if let Some(pat_id) = tag_pat.pat {
                 let pat_sym = self.inputs.symbols.fresh();
 
-                // Tag has a pattern - need to match against variant value
-                // Note: The variant value extraction is handled implicitly by IsVariant
-                // The pattern should match against the same source symbol
+                // A successful tag test runs VariantGet before matching the payload.
                 let mut nested_normalizer = PatternNormalizer::new(
-                    self.hole,
-                    pat_sym, // Variant value is in here after VariantGet extraction
+                    pat_sym,
                     tag_success,
                     current_failure,
                     self.inputs,

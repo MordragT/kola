@@ -8,6 +8,7 @@ use crate::{
     print::IrPrinter,
 };
 
+/// Branches on whether the source is the unit value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IsUnit {
     pub source: Symbol,
@@ -39,6 +40,7 @@ impl<'a> Notate<'a, IsUnit> for IrPrinter<'a> {
     }
 }
 
+/// Branches on whether the source equals the expected Boolean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IsBool {
     pub source: Symbol,
@@ -80,6 +82,7 @@ impl<'a> Notate<'a, IsBool> for IrPrinter<'a> {
     }
 }
 
+/// Branches on whether the source equals the expected number.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct IsNum {
     pub source: Symbol,
@@ -121,6 +124,7 @@ impl<'a> Notate<'a, IsNum> for IrPrinter<'a> {
     }
 }
 
+/// Branches on whether the source equals the expected character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IsChar {
     pub source: Symbol,
@@ -162,6 +166,7 @@ impl<'a> Notate<'a, IsChar> for IrPrinter<'a> {
     }
 }
 
+/// Branches on whether the source equals the expected string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IsStr {
     pub source: Symbol,
@@ -203,6 +208,7 @@ impl<'a> Notate<'a, IsStr> for IrPrinter<'a> {
     }
 }
 
+/// Branches on whether the source is a variant with the expected tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IsVariant {
     pub source: Symbol,
@@ -238,6 +244,7 @@ impl<'a> Notate<'a, IsVariant> for IrPrinter<'a> {
     }
 }
 
+/// Branches on whether the source is a list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IsList {
     pub source: Symbol,
@@ -269,6 +276,7 @@ impl<'a> Notate<'a, IsList> for IrPrinter<'a> {
     }
 }
 
+/// Branches on whether the source is a list of the specified length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ListIsExact {
     pub source: Symbol,
@@ -310,6 +318,7 @@ impl<'a> Notate<'a, ListIsExact> for IrPrinter<'a> {
     }
 }
 
+/// Branches on whether the source is a list of at least the specified length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ListIsAtLeast {
     pub source: Symbol,
@@ -351,6 +360,7 @@ impl<'a> Notate<'a, ListIsAtLeast> for IrPrinter<'a> {
     }
 }
 
+/// Branches on whether the source is a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IsRecord {
     pub source: Symbol,
@@ -382,6 +392,7 @@ impl<'a> Notate<'a, IsRecord> for IrPrinter<'a> {
     }
 }
 
+/// Branches on whether the source record has the named field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordHasField {
     pub source: Symbol,
@@ -425,6 +436,7 @@ impl<'a> Notate<'a, RecordHasField> for IrPrinter<'a> {
 
 // === EXTRACTOR STRUCTS ===
 
+/// Binds the source value to another symbol and continues matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Identity {
     pub bind: Symbol,
@@ -456,6 +468,7 @@ impl Identity {
     }
 }
 
+/// Binds the first element and the remaining suffix of a nonempty list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ListSplitHead {
     pub head: Symbol,
@@ -464,10 +477,10 @@ pub struct ListSplitHead {
     pub next: Id<PatternMatcher>,
 }
 
-// <bind> = extract_list_head <source> => <next>
+// <bind> = split_head <source> => <next>
 // <bind> =
-//    extract_list_head <source>
-//    => <next>
+//   split_head <source>
+//   => <next>
 impl<'a> Notate<'a, ListSplitHead> for IrPrinter<'a> {
     fn notate(self, node: &ListSplitHead, arena: &'a Bump) -> Notation<'a> {
         let head = node.head.display_in(arena);
@@ -496,6 +509,7 @@ impl ListSplitHead {
     }
 }
 
+/// Binds the prefix and last element of a nonempty list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ListSplitTail {
     pub head_list: Symbol,
@@ -504,10 +518,10 @@ pub struct ListSplitTail {
     pub next: Id<PatternMatcher>,
 }
 
-// <bind> = extract_list_tail <source> => <next>
+// <bind> = split_tail <source> => <next>
 // <bind> =
-//    extract_list_tail <source>
-//    => <next>
+//   split_tail <source>
+//   => <next>
 impl<'a> Notate<'a, ListSplitTail> for IrPrinter<'a> {
     fn notate(self, node: &ListSplitTail, arena: &'a Bump) -> Notation<'a> {
         let head_list = node.head_list.display_in(arena);
@@ -536,6 +550,7 @@ impl ListSplitTail {
     }
 }
 
+/// Binds the element at a zero-based list index and continues matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ListGetAt {
     pub bind: Symbol,
@@ -575,6 +590,7 @@ impl ListGetAt {
     }
 }
 
+/// Splits a nonempty list at an index and binds the prefix and suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ListSplitAt {
     pub head: Symbol,
@@ -584,10 +600,10 @@ pub struct ListSplitAt {
     pub next: Id<PatternMatcher>,
 }
 
-// <bind> = extract_list_slice_from <source> <start_index> => <next>
+// <bind> = split_at <source> <index> => <next>
 // <bind> =
-//    extract_list_slice_from <source> <start_index>
-//    => <next>
+//   split_at <source> <index>
+//   => <next>
 impl<'a> Notate<'a, ListSplitAt> for IrPrinter<'a> {
     fn notate(self, node: &ListSplitAt, arena: &'a Bump) -> Notation<'a> {
         let head = node.head.display_in(arena);
@@ -619,6 +635,7 @@ impl ListSplitAt {
     }
 }
 
+/// Binds the value of a named record field and continues matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordGetAt {
     pub bind: Symbol,
@@ -658,6 +675,7 @@ impl RecordGetAt {
     }
 }
 
+/// Binds the payload of a variant and continues matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VariantGet {
     pub bind: Symbol,
@@ -691,6 +709,7 @@ impl VariantGet {
 
 // === CONTROL FLOW STRUCTS ===
 
+/// Continues execution at the expression for a successful match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PatternSuccess {
     pub next: Id<Expr>,
@@ -710,6 +729,7 @@ impl PatternSuccess {
     }
 }
 
+/// Ends matching with an error when no case matched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PatternFailure;
 
@@ -721,6 +741,7 @@ impl<'a> Notate<'a, PatternFailure> for IrPrinter<'a> {
 
 // === MAIN PATTERN MATCHER ENUM ===
 
+/// A step in a pattern decision graph that tests a value, binds values, or ends the match.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub enum PatternMatcher {
     // Tests

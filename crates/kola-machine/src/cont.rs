@@ -8,7 +8,8 @@ use kola_runtime::{
 
 use crate::handler::Handler;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A pending return, handler scope, or recursion step on the CEK continuation stack.
+#[derive(Debug, Clone, PartialEq)]
 pub enum ContFrame {
     /// A pure continuation frame (γ, x, N) closes a let-binding
     /// let x : Symbol = [ ] in N : Expr, over environment γ.
@@ -23,8 +24,16 @@ pub enum ContFrame {
     /// Multiple handler closures might use the same handler definition but with different environments.
     Handler { handler: Handler, env: EnvIdx },
 
-    /// A recursive continuation frame (data, step) is used for primitive recursion.
-    NumRec { data: f64, step: Closure },
+    /// The matching handler and the pending source frames, in stack order.
+    /// A clause's return restores them and delivers its value to the suspended `do`.
+    Resume(Cont),
+
+    /// The next index and exclusive bound of an ascending numeric fold.
+    NumRec {
+        index: usize,
+        end: usize,
+        step: Closure,
+    },
 
     /// A recursive continuation frame (data, step) is used for primitive recursion.
     ListRec { data: ListIdx, step: Closure },
@@ -41,8 +50,8 @@ const _: () = assert!(ContFrame::BYTES <= 32);
 impl ContFrame {
     pub const BYTES: usize = std::mem::size_of::<Self>();
 
-    pub fn num_rec(data: f64, step: Closure) -> Self {
-        Self::NumRec { data, step }
+    pub fn num_rec(index: usize, end: usize, step: Closure) -> Self {
+        Self::NumRec { index, end, step }
     }
 
     pub fn list_rec(data: ListIdx, step: Closure) -> Self {
@@ -111,6 +120,11 @@ impl Cont {
     #[inline]
     pub fn append(&mut self, cont: &mut Cont) {
         self.0.append(&mut cont.0);
+    }
+
+    /// Put frames collected during dispatch back into their original stack order.
+    pub(crate) fn reverse(&mut self) {
+        self.0.reverse();
     }
 
     #[inline]

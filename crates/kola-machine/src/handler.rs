@@ -14,16 +14,7 @@ pub enum ReturnClause {
     Function(Func),
 }
 
-/// Contains the behavior of the handler, which is a set of clauses.
-///
-/// ```ignore
-/// handle
-///  some_computation()
-/// with
-///   return x -> x + 1       // This is the return clause
-///   operation1 x k -> ...   // This is an operation clause
-///   operation2 x k -> ...   // Another operation clause
-/// ```
+/// Clauses for a computation's normal return and handled effect operations.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Handler {
     pub return_clause: ReturnClause,

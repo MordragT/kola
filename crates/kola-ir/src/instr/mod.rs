@@ -11,10 +11,16 @@ pub use atom::{Atom, Func, Label, Tag, Witness};
 pub use expr::*;
 pub use pattern::*;
 
+/// A nonzero identifier for a value binding in the machine's environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Symbol(NonZeroU32);
 
 impl Symbol {
+    /// Create a symbol from its numeric identifier.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `id` is zero.
     pub const fn new(id: u32) -> Self {
         let id = NonZeroU32::new(id).expect("Symbol id cannot be zero");
         Self(id)
@@ -27,7 +33,13 @@ impl fmt::Display for Symbol {
     }
 }
 
+/// A node stored in an IR arena slot.
+///
+/// The variants store expressions, atomic operands, and auxiliary nodes such
+/// as pattern matchers and record fields. The type parameter of an
+/// [`Id<T>`](crate::id::Id) identifies the payload read from its slot.
 #[derive(Debug, From, Clone, Copy, PartialEq, Kinded)]
+#[kinded(attrs(doc = "Identifies the variant of an [`Instr`]."))]
 pub enum Instr {
     Atom(Atom),
     Expr(Expr),

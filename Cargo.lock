@@ -1017,6 +1017,7 @@ dependencies = [
  "kola-interner",
  "kola-ir",
  "kola-lowerer",
+ "kola-machine",
  "kola-runtime",
  "kola-span",
 ]

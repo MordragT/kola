@@ -15,10 +15,16 @@ use crate::{
     subst::Substitution,
 };
 
-/// MonoType
-/// Non-polymorphic types (e.g. `α → β`, `int → bool`)
-/// https://en.wikipedia.org/wiki/Hindley%e2%80%93Milner_type_system#Monotypes
-/// τ ::= α | gn τ1 .. τn
+/// A type without universal quantifiers.
+///
+/// Both `Num -> Bool` and `a -> a` are monotypes. In the latter, `a` is free
+/// and the solver can constrain it during inference. The two occurrences of
+/// `a` refer to the same variable.
+///
+/// [`MonoType::generalize`] turns eligible free variables into quantifiers on
+/// a [`PolyType`], such as `forall a . a -> a`.
+///
+/// See [Monotypes in the Hindley–Milner type system](https://en.wikipedia.org/wiki/Hindley%e2%80%93Milner_type_system#Monotypes).
 #[derive(Debug, From, EnumAsInner, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MonoType {
     Primitive(PrimitiveType),
@@ -71,7 +77,8 @@ impl MonoType {
 }
 
 impl MonoType {
-    /// Takes a type with type vars inside and returns a polytype, with the type vars generalized inside the forall
+    /// Quantify the type's free variables. Pass variables fixed by the
+    /// surrounding scope in `bound` to leave them free in the scheme.
     pub fn generalize(&self, bound: &[TypeVar]) -> PolyType {
         let forall = self.free_vars(bound);
 

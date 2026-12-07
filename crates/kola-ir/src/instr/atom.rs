@@ -14,6 +14,7 @@ use crate::{
     print::IrPrinter,
 };
 
+/// The parameter and body of a function atom, which captures its environment when evaluated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Func {
     pub param: Symbol,
@@ -27,31 +28,18 @@ impl Func {
     }
 }
 
-// fn <param> => <body>
-// fn <param>
-//      => <body>;
+// fn <param> =>
+//   <label>: return <arg>;
+//
+// fn <param> =>
+//     <label>: return
+//       <arg>;
 impl<'a> Notate<'a, Func> for IrPrinter<'a> {
     fn notate(self, node: &Func, arena: &'a Bump) -> Notation<'a> {
         let Func { param, body } = node;
 
         let param = param.display_in(arena);
         let body = self.notate(body, arena);
-
-        // let single = arena
-        //     .just(' ')
-        //     .then("=> ".blue().display_in(arena), arena)
-        //     .then(body.clone().flatten(arena), arena);
-        // let multi = arena
-        //     .newline()
-        //     .then("=> ".blue().display_in(arena), arena)
-        //     .then(body, arena)
-        //     .indent(arena);
-
-        // "fn "
-        //     .red()
-        //     .display_in(arena)
-        //     .then(param, arena)
-        //     .then(single.or(multi, arena), arena)
 
         let head = [
             "fn ".red().display_in(arena),
@@ -67,6 +55,7 @@ impl<'a> Notate<'a, Func> for IrPrinter<'a> {
     }
 }
 
+/// An interned variant tag that constructs a variant when applied to a payload.
 #[derive(Debug, From, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Tag(pub StrKey);
 
@@ -76,6 +65,7 @@ impl DisplayWith<StrInterner> for Tag {
     }
 }
 
+/// An opaque identity for a non-builtin type, carried as a runtime value.
 #[derive(Debug, From, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Witness(pub Symbol);
 
@@ -85,6 +75,7 @@ impl fmt::Display for Witness {
     }
 }
 
+/// An interned field label that the program can carry as a value.
 #[derive(Debug, From, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Label(pub StrKey);
 
@@ -94,11 +85,19 @@ impl DisplayWith<StrInterner> for Label {
     }
 }
 
-/// An expression is atomic if:
-/// - it is guaranteed to terminate
-/// - it causes no side effects
-/// - it causes no control effects
-/// - it never produces an error
+/// An operand that supplies a value within the current machine step.
+///
+/// An expression is atomic when its evaluation, in well-formed IR, meets
+/// all four conditions.
+///
+/// - It always terminates.
+/// - It has no side effects.
+/// - It has no control effects.
+/// - It produces a value without error.
+///
+/// Literals supply values directly and symbols read them from the environment.
+/// A function atom captures the environment to form a closure. The function
+/// body is an [`Expr`] that runs when the closure is called.
 #[derive(Debug, From, Clone, Copy, PartialEq)]
 pub enum Atom {
     Noop,

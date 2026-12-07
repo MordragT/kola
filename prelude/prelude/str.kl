@@ -8,26 +8,26 @@
     length : Str -> Num = str_length,
     is_empty : Str -> Bool = str_is_empty,
     reverse : Str -> Str = str_reverse,
-    first : Str -> Option Char = str_first,
-    last : Str -> Option Char = str_last,
+    first : Str -> Option Str = str_first,
+    last : Str -> Option Str = str_last,
 
     #############################################
     ### High-frequency, low-level operations - wrapped builtins
     #############################################
 
-    prepend : Char -> Str -> Str = fn head =>
+    prepend : Str -> Str -> Str = fn head =>
         fn tail_str => (str_prepend { head = head, tail = tail_str }),
 
-    append : Str -> Char -> Str = fn head_str =>
+    append : Str -> Str -> Str = fn head_str =>
         fn tail => (str_append { head = head_str, tail = tail }),
 
     concat : Str -> Str -> Str = fn str_a =>
         fn str_b => (str_concat { head = str_a, tail = str_b }),
 
-    contains : Char -> Str -> Bool = fn value =>
+    contains : Str -> Str -> Bool = fn value =>
         fn str => (str_contains { str = str, value = value }),
 
-    at : Num -> Str -> Option Char = fn index =>
+    at : Num -> Str -> Option Str = fn index =>
         fn str => (str_at { str = str, index = index }),
 
     #############################################
@@ -36,51 +36,51 @@
 
     # to_list, from_list, join, split
 
-    map :  (Char -> Char) -> Str -> Str = fn f => fn str =>
+    map : (Str -> Str) -> Str -> Str = fn f => fn str =>
         (str_rec {
             str = str,
             base = "",
             step = fn pair =>
                 let mapped_head = (f pair.head) in
-                (prepend mapped_head pair.acc)
+                (append pair.acc mapped_head)
         }),
 
-    filter : (Char -> Bool) -> Str -> Str = fn predicate => fn str =>
+    filter : (Str -> Bool) -> Str -> Str = fn predicate => fn str =>
         (str_rec {
             str = str,
             base = "",
             step = fn pair =>
                 if (predicate pair.head)
-                then (prepend pair.head pair.acc)
+                then (append pair.acc pair.head)
                 else pair.acc
         }),
 
-    find : (Char -> Bool) -> Str -> Option Char = fn predicate => fn str =>
+    find : (Str -> Bool) -> Str -> Option Str = fn predicate => fn str =>
         (str_rec {
             str = str,
             base = None,
             # TODO investigate why type annotations are necessary here
-            step : { acc : Option Char, head : Char } -> Option Char = fn pair =>
-                if (predicate pair.head)
-                then (Some pair.head)
-                else pair.acc
+            step : { acc : Option Str, head : Str } -> Option Str = fn pair =>
+                case pair.acc
+                | < Some : _ > => pair.acc
+                | < None > => if (predicate pair.head) then (Some pair.head) else None
         }),
 
-    fold_left : forall a . (a -> Char -> a) -> a -> Str -> a = fn f => fn init => fn str =>
+    fold_left : forall a . (a -> Str -> a) -> a -> Str -> a = fn f => fn init => fn str =>
         (str_rec {
             str = str,
             base = init,
             step = fn pair => (f pair.acc pair.head)
         }),
 
-    fold_right : forall a . (Char -> a -> a) -> a -> Str -> a = fn f => fn init => fn str =>
+    fold_right : forall a . (Str -> a -> a) -> a -> Str -> a = fn f => fn init => fn str =>
         (str_rec {
-            str = str,
+            str = (reverse str),
             base = init,
             step = fn pair => (f pair.head pair.acc)
         }),
 
-    all : (Char -> Bool) -> Str -> Bool = fn predicate => fn str =>
+    all : (Str -> Bool) -> Str -> Bool = fn predicate => fn str =>
         (str_rec {
             str = str,
             base = true,
@@ -90,7 +90,7 @@
                 else false
         }),
 
-    any : (Char -> Bool) -> Str -> Bool = fn predicate => fn str =>
+    any : (Str -> Bool) -> Str -> Bool = fn predicate => fn str =>
         (str_rec {
             str = str,
             base = false,

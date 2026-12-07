@@ -16,7 +16,6 @@ pub fn value_scheme(id: BuiltinId, lexicon: &BuiltinLexicon) -> PolyType {
     let wit_t = |v: TypeVar| MonoType::wit(MonoType::Var(v));
     let wit_l = |v: TypeVar| MonoType::wit(MonoType::Label(LabelOrVar::Var(v)));
 
-    const CHAR: MonoType = MonoType::CHAR;
     const STR: MonoType = MonoType::STR;
     const NUM: MonoType = MonoType::NUM;
     const BOOL: MonoType = MonoType::BOOL;
@@ -423,7 +422,7 @@ pub fn value_scheme(id: BuiltinId, lexicon: &BuiltinLexicon) -> PolyType {
             STR,
             variant(ext_t(
                 BuiltinTag::Some,
-                CHAR,
+                STR,
                 ext_t(BuiltinTag::None, UNIT, Row::Empty),
             )),
         ),
@@ -431,7 +430,7 @@ pub fn value_scheme(id: BuiltinId, lexicon: &BuiltinLexicon) -> PolyType {
             STR,
             variant(ext_t(
                 BuiltinTag::Some,
-                CHAR,
+                STR,
                 ext_t(BuiltinTag::None, UNIT, Row::Empty),
             )),
         ),
@@ -439,7 +438,7 @@ pub fn value_scheme(id: BuiltinId, lexicon: &BuiltinLexicon) -> PolyType {
             rec(ext_l(
                 BuiltinLabel::Str,
                 STR,
-                ext_l(BuiltinLabel::Value, CHAR, Row::Empty),
+                ext_l(BuiltinLabel::Value, STR, Row::Empty),
             )),
             BOOL,
         ),
@@ -451,27 +450,11 @@ pub fn value_scheme(id: BuiltinId, lexicon: &BuiltinLexicon) -> PolyType {
             )),
             variant(ext_t(
                 BuiltinTag::Some,
-                CHAR,
+                STR,
                 ext_t(BuiltinTag::None, UNIT, Row::Empty),
             )),
         ),
-        BuiltinId::StrPrepend => func(
-            rec(ext_l(
-                BuiltinLabel::Head,
-                CHAR,
-                ext_l(BuiltinLabel::Tail, STR, Row::Empty),
-            )),
-            STR,
-        ),
-        BuiltinId::StrAppend => func(
-            rec(ext_l(
-                BuiltinLabel::Head,
-                STR,
-                ext_l(BuiltinLabel::Tail, CHAR, Row::Empty),
-            )),
-            STR,
-        ),
-        BuiltinId::StrConcat => func(
+        BuiltinId::StrPrepend | BuiltinId::StrAppend | BuiltinId::StrConcat => func(
             rec(ext_l(
                 BuiltinLabel::Head,
                 STR,
@@ -494,7 +477,7 @@ pub fn value_scheme(id: BuiltinId, lexicon: &BuiltinLexicon) -> PolyType {
                                 rec(ext_l(
                                     BuiltinLabel::Acc,
                                     var(a),
-                                    ext_l(BuiltinLabel::Head, CHAR, Row::Empty),
+                                    ext_l(BuiltinLabel::Head, STR, Row::Empty),
                                 )),
                                 var(a),
                             ),

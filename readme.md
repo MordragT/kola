@@ -34,10 +34,9 @@ You can use Cargo to install Kola by cloning this repository and running `cargo 
 
 ## Usage
 
-- `kola parse <path>`: checks the provided file and returns the generated ast.
-- `kola analyze <path>`: type checks and recursively discovers imports and returns a dependency-resolved ast.
-- `kola compile <path>`: type checks and compiles the provided file, returning the resulting intermediate representation.
-- `kola run <path>`: type checks, compiles, and runs the provided file, returning the resulting value.
+Run a configuration with `kola run <path>`. Use `kola help` or the
+[CLI reference](docs/src/reference/cli.md) to find commands for inspecting
+individual compiler stages.
 
 ## References
 

@@ -6,35 +6,46 @@ use crate::{
     instr::{Atom, Expr, FieldPath, HandlerClause, Instr, ListItem, RecordField},
 };
 
+/// Read nodes by typed ID in a finished IR or in an arena under construction.
 pub trait IrView {
+    /// Read the node at this ID. Use an ID allocated by the same arena.
+    ///
+    /// The arena implementations panic for an out-of-bounds slot or a node of
+    /// a different type.
     fn instr<T>(&self, id: Id<T>) -> T
     where
         T: Copy,
         Instr: TryAsRef<T>;
 
+    /// Walk a record's fields in linked order from its head.
     fn iter_fields(&self, head: Option<Id<RecordField>>) -> FieldIter<'_, Self> {
         FieldIter::new(self, head)
     }
 
+    /// Walk a list's elements in linked order from its head.
     fn iter_items(&self, head: Option<Id<ListItem>>) -> ItemIter<'_, Self> {
         ItemIter::new(self, head)
     }
 
+    /// Walk the components of a field path from its head.
     fn iter_path(&self, head: Option<Id<FieldPath>>) -> PathIter<'_, Self> {
         PathIter::new(self, head)
     }
 
+    /// Walk a handler's clauses in linked order from its head.
     fn iter_clauses(&self, head: Option<Id<HandlerClause>>) -> ClauseIter<'_, Self> {
         ClauseIter::new(self, head)
     }
 }
 
+/// Iterator over a chain of record fields.
 pub struct FieldIter<'a, T: IrView + ?Sized> {
     ir: &'a T,
     current: Option<Id<RecordField>>,
 }
 
 impl<'a, T: IrView + ?Sized> FieldIter<'a, T> {
+    /// Start at `head`, or create an empty iterator when it is `None`.
     pub fn new(ir: &'a T, head: Option<Id<RecordField>>) -> Self {
         Self { ir, current: head }
     }
@@ -54,12 +65,14 @@ impl<'a, T: IrView + ?Sized> Iterator for FieldIter<'a, T> {
     }
 }
 
+/// Iterator over a chain of list items.
 pub struct ItemIter<'a, T: IrView + ?Sized> {
     ir: &'a T,
     current: Option<Id<ListItem>>,
 }
 
 impl<'a, T: IrView + ?Sized> ItemIter<'a, T> {
+    /// Start at `head`, or create an empty iterator when it is `None`.
     pub fn new(ir: &'a T, head: Option<Id<ListItem>>) -> Self {
         Self { ir, current: head }
     }
@@ -79,12 +92,14 @@ impl<'a, T: IrView + ?Sized> Iterator for ItemIter<'a, T> {
     }
 }
 
+/// Iterator over the components of a linked field path.
 pub struct PathIter<'a, T: IrView + ?Sized> {
     ir: &'a T,
     current: Option<Id<FieldPath>>,
 }
 
 impl<'a, T: IrView + ?Sized> PathIter<'a, T> {
+    /// Start at `head`, or create an empty iterator when it is `None`.
     pub fn new(ir: &'a T, head: Option<Id<FieldPath>>) -> Self {
         Self { ir, current: head }
     }
@@ -104,12 +119,14 @@ impl<'a, T: IrView + ?Sized> Iterator for PathIter<'a, T> {
     }
 }
 
+/// Iterator over a chain of handler clauses.
 pub struct ClauseIter<'a, T: IrView + ?Sized> {
     ir: &'a T,
     current: Option<Id<HandlerClause>>,
 }
 
 impl<'a, T: IrView + ?Sized> ClauseIter<'a, T> {
+    /// Start at `head`, or create an empty iterator when it is `None`.
     pub fn new(ir: &'a T, head: Option<Id<HandlerClause>>) -> Self {
         Self { ir, current: head }
     }
@@ -129,12 +146,16 @@ impl<'a, T: IrView + ?Sized> Iterator for ClauseIter<'a, T> {
     }
 }
 
+/// Builds an IR arena by allocating nodes and linking them with typed IDs.
+///
+/// [`Self::finish`] attaches a root expression and preserves the allocated IDs.
 #[derive(Debug, Clone)]
 pub struct IrBuilder {
     instructions: Vec<Instr>,
 }
 
 impl IrBuilder {
+    /// Create an arena with slot zero reserved.
     #[inline]
     pub fn new() -> Self {
         // Reserve slot 0 with a dummy instruction.
@@ -143,6 +164,7 @@ impl IrBuilder {
         Self { instructions }
     }
 
+    /// Allocate a node and return its typed address.
     #[inline]
     pub fn add<T>(&mut self, instr: T) -> Id<T>
     where
@@ -156,6 +178,9 @@ impl IrBuilder {
         Id::new(id)
     }
 
+    /// Borrow a node mutably to update it during construction.
+    ///
+    /// Panics if the slot is out of bounds or its node has a different type.
     #[inline]
     pub fn instr_mut<T>(&mut self, id: Id<T>) -> &mut T
     where
@@ -165,8 +190,7 @@ impl IrBuilder {
         instr.try_as_mut().unwrap()
     }
 
-    /// Prepends a field to the head of the record fields.
-
+    /// Prepend a field and return the new head.
     #[inline]
     pub fn add_field(
         &mut self,
@@ -183,6 +207,7 @@ impl IrBuilder {
         field
     }
 
+    /// Prepend the fields one by one, reversing their order in the resulting chain.
     #[inline]
     pub fn extend_fields(
         &mut self,
@@ -203,6 +228,7 @@ impl IrBuilder {
         path
     }
 
+    /// Prepend the labels one by one, reversing their order in the resulting path.
     #[inline]
     pub fn extend_path(
         &mut self,
@@ -216,6 +242,7 @@ impl IrBuilder {
         head
     }
 
+    /// Prepend a list item and return the new head.
     #[inline]
     pub fn prepend_item(
         &mut self,
@@ -227,6 +254,9 @@ impl IrBuilder {
         item
     }
 
+    /// Append an item after the given tail and return the new tail.
+    ///
+    /// Use `None` to allocate the first item of a list.
     #[inline]
     pub fn append_item(
         &mut self,
@@ -244,6 +274,7 @@ impl IrBuilder {
         item
     }
 
+    /// Prepend the items one by one, reversing their order in the resulting list.
     #[inline]
     pub fn prepend_all_items(
         &mut self,
@@ -257,6 +288,7 @@ impl IrBuilder {
         head
     }
 
+    /// Finish the arena with the expression at which execution starts.
     #[inline]
     pub fn finish(self, root: Id<Expr>) -> Ir {
         let Self { instructions } = self;
@@ -275,6 +307,7 @@ impl IrView for IrBuilder {
     }
 }
 
+/// A finished IR arena together with its entry expression.
 #[derive(Debug, Clone)]
 pub struct Ir {
     pub(crate) instructions: Vec<Instr>,
@@ -282,10 +315,12 @@ pub struct Ir {
 }
 
 impl Ir {
+    /// Return the ID of the entry expression.
     pub fn root(&self) -> Id<Expr> {
         self.root
     }
 
+    /// Return the number of arena slots, including the reserved slot at index zero.
     pub fn count(&self) -> usize {
         self.instructions.len()
     }

@@ -98,9 +98,9 @@ pub enum Row {
     Var(TypeVar),
     /// Extension of a row.
     Extension {
-        /// The [`Property`] that extends the row type.
+        /// The labeled field at the front of the row.
         head: LabeledType,
-        /// `tail` is the row variable.
+        /// The rest of the row, which can end in a row variable.
         tail: Box<Self>,
     },
 }

@@ -6,6 +6,11 @@ use crate::{
     ir::{Ir, IrView},
 };
 
+/// A copyable address of a node of type `T` in an IR arena.
+///
+/// The address is a slot index with zero reserved. Use it with the arena that
+/// allocated the node. A [`Symbol`](crate::instr::Symbol) identifies a value
+/// binding in the machine's environment.
 #[derive(Debug)]
 pub struct Id<T> {
     id: NonZeroU32,
@@ -30,14 +35,21 @@ impl<T> Id<T> {
         Self { id, t: PhantomData }
     }
 
+    /// Return the arena slot index as a `u32`.
     pub fn as_u32(&self) -> u32 {
         self.id.get()
     }
 
+    /// Return the arena slot index as a `usize`.
     pub fn as_usize(&self) -> usize {
         self.id.get() as usize
     }
 
+    /// Read the node from its finished IR arena.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the slot is out of bounds or its node has a different type.
     pub fn get(self, ir: &Ir) -> T
     where
         T: Copy,

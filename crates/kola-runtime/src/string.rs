@@ -9,11 +9,12 @@ use kola_utils::{DisplayWith, SerializeWith};
 
 pub const INLINE_CAPACITY: usize = 14;
 
-/// A compact, 16-byte unified string reference.
+/// A compact, 16-byte reference to a nonempty string.
 /// It fits entirely in CPU registers and requires zero heap management.
+/// Use `None` in an `Option<StringIdx>` to represent an empty string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StringIdx {
-    /// Reference to a compile-time string inside the global string interner.
+    /// Reference to a nonempty compile-time string. Use [`StringArena::interned`] to create it.
     Static(StrKey),
 
     /// A slice of a static string, defined by a source key and byte offsets.
@@ -64,8 +65,17 @@ impl StringIdx {
 
 impl DisplayWith<StringArena> for StringIdx {
     fn fmt(&self, f: &mut fmt::Formatter<'_>, arena: &StringArena) -> fmt::Result {
-        let s = arena.as_str(self).unwrap(); // TODO fix
-        write!(f, "{}", s)
+        if let Some(s) = arena.as_str(self) {
+            return f.write_str(s);
+        }
+
+        match arena.walk_fragments(*self, &mut |fragment| match f.write_str(fragment) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(error) => ControlFlow::Break(error),
+        }) {
+            ControlFlow::Continue(()) => Ok(()),
+            ControlFlow::Break(error) => Err(error),
+        }
     }
 }
 
@@ -226,6 +236,16 @@ impl StringArena {
 
     // ── Allocation & Generation Primitives ───────────────────────────
 
+    /// Reference interned text without copying it. Empty text is represented by `None`.
+    #[inline]
+    pub fn interned(&self, key: StrKey) -> Option<StringIdx> {
+        if self.interner[key].is_empty() {
+            None
+        } else {
+            Some(StringIdx::Static(key))
+        }
+    }
+
     /// Allocates a string slice into the arena, automatically electing
     /// either an SSO inline value or a dynamic flat buffer slice based on length.
     /// Returns `None` if the input string is empty.
@@ -385,8 +405,7 @@ impl StringArena {
             }
         }
 
-        // Fallback to structural concatenation node
-        // (l and r are guaranteed non-empty, pure StringIdx values)
+        // Fallback to structural concatenation of two nonempty strings.
         let next_idx = self.nodes.len() as u32;
         let len = NonZeroU32::new(self.len(left) + self.len(right)).unwrap();
         self.nodes.push(StringNode::Concat { left, right, len });
@@ -437,7 +456,10 @@ impl StringArena {
                 Some(unsafe { std::str::from_utf8_unchecked(slice) })
             }
             StringIdx::Buffer { start, len } => Some(unsafe { self.view(start, len) }),
-            StringIdx::Node(_) => None,
+            StringIdx::Node(idx) => match self.nodes[idx.get() as usize] {
+                StringNode::Flat { start, len } => Some(unsafe { self.view(start, len) }),
+                StringNode::Concat { .. } => None,
+            },
         }
     }
 
@@ -635,7 +657,7 @@ impl StringArena {
     /// Gets the last character of the string if it exists, without flattening.
     /// Fast-paths down right branches in O(log N) structural steps.
     pub fn last(&self, idx: StringIdx) -> char {
-        let ControlFlow::Break(last) = self.walk_fragments(idx, &mut |frag| {
+        let ControlFlow::Break(last) = self.walk_fragments_back(idx, &mut |frag| {
             let last = frag.chars().next_back().unwrap();
             ControlFlow::Break(last)
         }) else {

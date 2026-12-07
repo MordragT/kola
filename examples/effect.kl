@@ -1,8 +1,14 @@
 {
-    f = fn x => fn y => (do rec x),
 
-    main = handle (f 10 20)
-        | rec x => (f x 20),
+
+    f = fn x => (do bump x) * 2,
+
+    main = (handle (f 40) | bump n => n + 2) + 2,
+
+    #f = fn x => fn y => (do rec x),
+
+    #main = handle (f 10 20)
+    #    | rec x => (f x 20),
 
     # f = fn x => (do rec x),
 

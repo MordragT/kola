@@ -37,23 +37,23 @@
     #############################################
 
     map : forall a b . (a -> b) -> List a -> List b = fn f => fn list =>
-        (list_rec {
+        let reversed = (list_rec {
             list = list,
             base = [],
             step = fn pair =>
                 let mapped_head = (f pair.head) in
                 (prepend mapped_head pair.acc)
-        }),
+        }) in (reverse reversed),
 
     filter : forall a . (a -> Bool) -> List a -> List a = fn predicate => fn list =>
-        (list_rec {
+        let reversed = (list_rec {
             list = list,
             base = [],
             step = fn pair =>
                 if (predicate pair.head)
                 then (prepend pair.head pair.acc)
                 else pair.acc
-        }),
+        }) in (reverse reversed),
 
     find : forall a . (a -> Bool) -> List a -> Option a = fn predicate => fn list =>
         (list_rec {
@@ -61,9 +61,9 @@
             base = None,
             # TODO investigate why type annotations are necessary here
             step : { acc : Option a, head : a } -> Option a = fn pair =>
-                if (predicate pair.head)
-                then (Some pair.head)
-                else pair.acc
+                case pair.acc
+                | < Some : _ > => pair.acc
+                | < None > => if (predicate pair.head) then (Some pair.head) else None
         }),
 
     fold_left : forall a b . (b -> a -> b) -> b -> List a -> b = fn f => fn init => fn list =>
@@ -75,7 +75,7 @@
 
     fold_right : forall a b . (a -> b -> b) -> b -> List a -> b = fn f => fn init => fn list =>
         (list_rec {
-            list = list,
+            list = (reverse list),
             base = init,
             step = fn pair => (f pair.head pair.acc)
         }),

@@ -12,12 +12,14 @@ use crate::{
     print::IrPrinter,
 };
 
+/// An operation on one atomic operand.
 #[derive(Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UnaryOp {
     Neg,
     Not,
 }
 
+/// An operation on two atomic operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BinaryOp {
     Add,
@@ -64,6 +66,7 @@ impl fmt::Display for BinaryOp {
     }
 }
 
+/// Returns an atomic value to the current continuation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RetExpr {
     pub arg: Id<Atom>,
@@ -94,6 +97,7 @@ impl<'a> Notate<'a, RetExpr> for IrPrinter<'a> {
     }
 }
 
+/// A branch for a named effect operation that binds the operation argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HandlerClause {
     pub op: StrKey,                      // Operation name
@@ -161,10 +165,11 @@ impl<'a> Notate<'a, HandlerClause> for IrPrinter<'a> {
     }
 }
 
+/// Evaluates its source with an effect handler on the continuation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HandleExpr {
     pub bind: Symbol,
-    pub source: Id<Atom>,
+    pub source: Id<Expr>,
     pub clause: Id<HandlerClause>, // Head of linked list of clauses
     pub next: Id<Expr>,
 }
@@ -172,7 +177,7 @@ pub struct HandleExpr {
 impl HandleExpr {
     pub fn new(
         bind: Symbol,
-        source: impl Into<Atom>,
+        source: impl Into<Expr>,
         clause: Id<HandlerClause>,
         next: impl Into<Expr>,
         builder: &mut IrBuilder,
@@ -225,6 +230,7 @@ impl<'a> Notate<'a, HandleExpr> for IrPrinter<'a> {
     }
 }
 
+/// Performs a named effect operation with an atomic argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DoExpr {
     pub bind: Symbol,
@@ -294,6 +300,7 @@ impl<'a> Notate<'a, DoExpr> for IrPrinter<'a> {
     }
 }
 
+/// Applies a callable value to an atomic argument and binds the result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CallExpr {
     pub bind: Symbol,
@@ -367,6 +374,7 @@ impl<'a> Notate<'a, CallExpr> for IrPrinter<'a> {
     }
 }
 
+/// Selects a branch using an atomic Boolean predicate and binds the branch result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IfExpr {
     pub bind: Symbol,
@@ -451,6 +459,7 @@ impl<'a> Notate<'a, IfExpr> for IrPrinter<'a> {
     }
 }
 
+/// Binds an atomic value to a symbol before proceeding to the next expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LetExpr {
     pub bind: Symbol,
@@ -498,6 +507,7 @@ impl<'a> Notate<'a, LetExpr> for IrPrinter<'a> {
     }
 }
 
+/// Applies a unary operator and binds the result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UnaryExpr {
     pub bind: Symbol,
@@ -568,6 +578,7 @@ impl<'a> Notate<'a, UnaryExpr> for IrPrinter<'a> {
     }
 }
 
+/// Applies a binary operator and binds the result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BinaryExpr {
     pub bind: Symbol,
@@ -649,6 +660,7 @@ impl<'a> Notate<'a, BinaryExpr> for IrPrinter<'a> {
     }
 }
 
+/// An atomic list element and its link to the next element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ListItem {
     pub value: Id<Atom>,
@@ -695,6 +707,7 @@ impl<'a> Notate<'a, ListItem> for IrPrinter<'a> {
     }
 }
 
+/// Constructs a list in item-chain order and binds the result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ListExpr {
     pub bind: Symbol,
@@ -790,76 +803,7 @@ impl<'a> Notate<'a, ListExpr> for IrPrinter<'a> {
     }
 }
 
-// #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-// pub struct VariantExpr {
-//     pub bind: Symbol,
-//     pub tag: StrKey,
-//     pub value: Id<Atom>,
-//     pub next: Id<Expr>,
-// }
-
-// impl VariantExpr {
-//     pub fn new(
-//         bind: Symbol,
-//         tag: StrKey,
-//         value: impl Into<Atom>,
-//         next: impl Into<Expr>,
-//         builder: &mut IrBuilder,
-//     ) -> Self {
-//         let value = builder.add(value.into());
-//         let next = builder.add(next.into());
-
-//         Self {
-//             bind,
-//             tag,
-//             value,
-//             next,
-//         }
-//     }
-// }
-
-// // <bind> = <tag> <value>;
-// // <bind> =
-// //        <tag>
-// //        <value>;
-// impl<'a> Notate<'a> for IrPrinter<'a, VariantExpr> {
-//     fn notate(self, arena: &'a Bump) -> Notation<'a> {
-//         let VariantExpr {
-//             bind,
-//             tag,
-//             value,
-//             next,
-//         } = self.node;
-
-//         let bind = bind.display_in(arena);
-//         let tag = self.interner[tag].display_in(arena);
-//         let value = self.to(value).notate(arena);
-//         let next = arena.newline().then(self.to(next).notate(arena), arena);
-
-//         let single = [
-//             bind.clone(),
-//             arena.notate(" = "),
-//             tag.clone(),
-//             arena.just(' '),
-//             value.clone().flatten(arena),
-//         ]
-//         .concat_in(arena);
-
-//         let multi = [
-//             bind,
-//             arena.newline(),
-//             arena.notate("= "),
-//             tag,
-//             arena.newline(),
-//             value,
-//         ]
-//         .concat_in(arena)
-//         .indent(arena);
-
-//         single.or(multi, arena).then(next, arena)
-//     }
-// }
-
+/// A field label and atomic value, with a link to the next field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordField {
     pub label: StrKey,
@@ -921,6 +865,9 @@ impl<'a> Notate<'a, RecordField> for IrPrinter<'a> {
     }
 }
 
+/// Constructs a record from a field chain and binds the result.
+///
+/// The field chain must be in ascending [`StrKey`] order for record lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordExpr {
     pub bind: Symbol,
@@ -989,6 +936,7 @@ impl<'a> Notate<'a, RecordExpr> for IrPrinter<'a> {
     }
 }
 
+/// One label in a linked path through nested records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FieldPath {
     pub label: StrKey,
@@ -1034,6 +982,7 @@ impl<'a> Notate<'a, FieldPath> for IrPrinter<'a> {
     }
 }
 
+/// Adds a field at a path and binds the resulting record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordExtendExpr {
     pub bind: Symbol,
@@ -1121,6 +1070,7 @@ impl<'a> Notate<'a, RecordExtendExpr> for IrPrinter<'a> {
     }
 }
 
+/// Removes a field at a path and binds the resulting record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordRestrictExpr {
     pub bind: Symbol,
@@ -1196,6 +1146,7 @@ impl<'a> Notate<'a, RecordRestrictExpr> for IrPrinter<'a> {
     }
 }
 
+/// An assignment or arithmetic update to an existing record field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RecordUpdateOp {
     Assign,
@@ -1220,6 +1171,7 @@ impl fmt::Display for RecordUpdateOp {
     }
 }
 
+/// Updates a field at a path and binds the resulting record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordUpdateExpr {
     pub bind: Symbol,
@@ -1316,6 +1268,7 @@ impl<'a> Notate<'a, RecordUpdateExpr> for IrPrinter<'a> {
     }
 }
 
+/// Reads a field by label and binds its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordAccessExpr {
     pub bind: Symbol,
@@ -1387,6 +1340,7 @@ impl<'a> Notate<'a, RecordAccessExpr> for IrPrinter<'a> {
     }
 }
 
+/// Starts a pattern matcher and binds the value returned by the matched branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PatternMatchExpr {
     pub bind: Symbol,
@@ -1441,9 +1395,18 @@ impl<'a> Notate<'a, PatternMatchExpr> for IrPrinter<'a> {
     }
 }
 
-// essentially a linked list
-/// An expression is complex if it is not atomic
-/// Complex expressions must be in tail position
+/// An instruction in the control position of the CEK machine.
+///
+/// Expressions sequence computations, change the environment, and transfer
+/// control. They can perform effects or fail. Each value operand is an [`Atom`]
+/// that the machine evaluates within the current step. The lowerer gives each
+/// nested non-atomic computation its own expression and binds its result to a
+/// symbol so subsequent expressions can read it as an atom.
+///
+/// Most expressions use `bind` for the result symbol and `next` for the
+/// expression to execute once that result is available. A call or branch can
+/// save both in a continuation frame. [`Self::Ret`] passes its value to the
+/// current continuation or finishes evaluation if the stack is empty.
 #[derive(Debug, From, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Expr {
     Ret(RetExpr),

@@ -92,11 +92,7 @@ impl IrAttrs {
     }
 }
 
-/// This visitor is used to label each instruction in the IR with a unique label.
-/// The labels are computed by visiting each instruction inside the Instr enum,
-/// and assigning a label based on the order of visitation.
-/// The labels are stored in a Vec<u32>, where the index of the label corresponds to
-/// the Id of the instruction.
+/// Assigns labels on the first visit and counts uses of each instruction.
 impl<Ir> IrVisitor<Ir> for IrAttrs
 where
     Ir: IrView,

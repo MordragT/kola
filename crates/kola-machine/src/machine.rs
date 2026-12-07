@@ -13,6 +13,7 @@ use crate::{
     eval::{Eval, eval_atom},
 };
 
+/// Program data shared by machine steps, including the working directory for runtime I/O.
 #[derive(Debug, Clone)]
 pub struct Ctx {
     /// The IR being interpreted
@@ -128,35 +129,39 @@ impl Machine {
             // Check if the top handler can handle this operation
             // And get the handler function
             if let Some(Func { param, body }) = handler.find(op, &context.ir) {
-                // M-OP-HANDLE: Handler found, apply it
+                // M-OP-HANDLE in Liberating Effects with Rows and Handlers:
                 // ⟨(do ℓ V)^E | γ | (σ, (γ', H)) :: κ | κ'⟩^op → ⟨M | γ'[x ↦ ⟦V⟧_γ, k ↦ (κ' ++ [(σ, (γ', H))])^B] | κ⟩
 
                 // Evaluate the operation argument
-                let arg_value = match eval_atom(context.ir.instr(arg), env, &heap.envs) {
-                    Ok(value) => value,
-                    Err(err) => return MachineState::Error(err),
-                };
+                let arg_value =
+                    match eval_atom(context.ir.instr(arg), env, &heap.envs, &heap.strings) {
+                        Ok(value) => value,
+                        Err(err) => return MachineState::Error(err),
+                    };
 
                 // Create the handler environment γ'[x ↦ ⟦V⟧_γ]
-                let handler_env = heap.envs.insert(handler_env, param, arg_value);
+                let clause_env = heap.envs.insert(handler_env, param, arg_value);
 
                 // Info: Continuation parameters are currently not present in the syntax, consider:
                 // handle some_computation | read arg k => (k "Hello from read") # k resumes the computation
                 // vs.
                 // handle some_computation | read arg => ("Hello from read") # implicitly resumes the computation
 
-                // For now, we ignore the continuation parameter 'k' since the syntax doesn't expose it
-                // In a full implementation, you would create a continuation value representing:
+                // The paper exposes this as a first-class continuation:
                 // k ↦ (κ' ++ [(σ, (γ', H))])^B (the forwarding continuation plus current frame)
+                // Kola stores those frames in Resume and restores them on the clause's return.
 
-                // Create the captured continuation by combining forwarding + current frame
-                forward.append(&mut cont);
+                // Save the matching handler with its original environment. The frames were
+                // popped from the top, so reverse them before storing the continuation.
+                forward.push(ContFrame::handler(handler, handler_env));
+                forward.reverse();
+                cont.push(ContFrame::Resume(forward));
 
                 // Continue with the handler body (M in the rule) and remaining continuation (κ)
                 return MachineState::Standard(StandardConfig {
                     control: context.ir.instr(body),
-                    env: handler_env,
-                    cont: forward,
+                    env: clause_env,
+                    cont,
                 });
             } else {
                 // M-OP-FORWARD: Handler doesn't handle this operation, forward it
@@ -165,6 +170,7 @@ impl Machine {
                 forward.push(ContFrame::handler(handler, handler_env));
             }
         } else {
+            // A Resume frame's saved handlers stay out of scope while its clause runs.
             forward.push(frame);
         }
 
@@ -303,7 +309,8 @@ mod tests {
         let access_x = RecordAccessExpr::new(z_sym, r_ref, x_label, ret_z, &mut ir);
 
         // Create record fields
-        let fields = [(x_label, Atom::Num(10.0)), (y_label, Atom::Num(20.0))];
+        // The builder prepends each field, so supply labels in descending order.
+        let fields = [(y_label, Atom::Num(20.0)), (x_label, Atom::Num(10.0))];
 
         // r = {x: 10, y: 20}
         let mut record_expr = RecordExpr::new(r_sym, access_x, &mut ir);
@@ -354,7 +361,7 @@ mod tests {
             RecordExtendExpr::new(r2_sym, r1_ref, z_label, Atom::Num(30.0), access_z, &mut ir);
 
         // Create record fields
-        let fields = [(x_label, Atom::Num(10.0)), (y_label, Atom::Num(20.0))];
+        let fields = [(y_label, Atom::Num(20.0)), (x_label, Atom::Num(10.0))];
 
         // r1 = {x: 10, y: 20}
         let mut record_expr = RecordExpr::new(r1_sym, extend_r1, &mut ir);

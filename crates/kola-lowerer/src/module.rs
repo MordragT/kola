@@ -18,8 +18,10 @@ pub struct Program {
     pub ir: Ir,
 }
 
-/// Lower the linked entry point in dependency order. A program without a public
-/// main has no executable entry point.
+/// Lower the linked entry point and its runtime dependencies in dependency order.
+///
+/// The caller must type-check the program before lowering. Returns `None` if
+/// the entry file has no public `main`.
 pub fn lower(program: &ResolvedProgram) -> Option<Program> {
     let entry = program.entry_definition()?;
     let reachable = runtime_dependencies(program, entry);

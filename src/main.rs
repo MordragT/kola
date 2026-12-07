@@ -1,3 +1,8 @@
+//! Command-line entry point for the Kola language.
+//!
+//! The CLI selects a compiler stage for the given entry file.
+//! [`kola_driver::Driver`] runs the required passes and prints the result.
+
 use camino::Utf8PathBuf;
 use kola_span::io::RealFileSystem;
 use std::io;

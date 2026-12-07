@@ -9,6 +9,7 @@ use crate::{
     visit::IrVisitor,
 };
 
+/// Collect printer attributes and render the IR from its entry expression.
 pub fn render_ir(ir: &Ir, arena: &Bump, interner: &StrInterner, options: PrintOptions) -> String {
     let root = ir.root();
 
@@ -23,18 +24,12 @@ pub fn render_ir(ir: &Ir, arena: &Bump, interner: &StrInterner, options: PrintOp
     let use_counts = attrs.take_use_counts();
     let printer = IrPrinter::new(ir, &attrs, interner);
 
+    // Shared pattern matchers are rendered once and referenced by label.
     for (id, _) in use_counts.iter_shared() {
-        // Only pattern matcher do actually render differently when shared
         let s = match ir.instructions[id] {
-            // Instr::Atom(_) => printer.render(&Id::<instr::Atom>::new(id as u32), options, arena),
-            // Instr::Expr(_) => printer.render(&Id::<instr::Expr>::new(id as u32), options, arena),
-            // Instr::Field(field) => printer.render(&field, options, arena),
-            // Instr::Item(item) => printer.render(&item, options, arena),
-            // Instr::Path(path) => printer.render(&path, options, arena),
             Instr::PatternMatcher(_) => {
                 printer.render(&Id::<instr::PatternMatcher>::new(id as u32), options, arena)
             }
-            // Instr::HandlerClause(clause) => printer.render(&clause, options, arena),
             _ => continue,
         };
 
@@ -53,6 +48,11 @@ pub fn render_ir(ir: &Ir, arena: &Bump, interner: &StrInterner, options: PrintOp
     result
 }
 
+/// Formatting context for individual IR nodes.
+///
+/// It uses arena IDs to follow operands and successors, printer attributes to
+/// label shared nodes, and the original interner to recover names.
+/// Use [`render_ir`] to prepare the attributes and render a whole program.
 #[derive(Debug, Clone, Copy)]
 pub struct IrPrinter<'a> {
     pub ir: &'a Ir,
@@ -61,6 +61,7 @@ pub struct IrPrinter<'a> {
 }
 
 impl<'a> IrPrinter<'a> {
+    /// Create a printer with attributes and names for the given IR.
     pub fn new(ir: &'a Ir, attrs: &'a IrAttrs, interner: &'a StrInterner) -> Self {
         Self {
             ir,
@@ -100,7 +101,7 @@ impl<'a> IrPrinter<'a> {
     /// Render an extractor of the form `<bind> = <op> <args>... => <next>`.
     ///
     /// Produces the single-line layout `<bind> = <op> <args> => <next>` and the
-    /// multi-line layout `<bind>\n  <op> <args>\n  => <next>` as a choice.
+    /// multi-line layout `<bind> =\n  <op> <args>\n  => <next>` as a choice.
     pub fn extractor(
         &self,
         bind: Notation<'a>,

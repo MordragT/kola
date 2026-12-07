@@ -17,7 +17,7 @@ use kola_runtime::{
     heap::Heap,
     list::ListIdx,
     record::RecordIdx,
-    string::StringIdx,
+    string::{StringArena, StringIdx},
     value::Value,
 };
 
@@ -36,13 +36,18 @@ pub fn eval_symbol(symbol: Symbol, env: EnvIdx, envs: &EnvArena) -> Result<Value
         .ok_or_else(|| format!("Unbound variable: {}", symbol))
 }
 
-pub fn eval_atom(atom: Atom, env: EnvIdx, envs: &EnvArena) -> Result<Value, String> {
+pub fn eval_atom(
+    atom: Atom,
+    env: EnvIdx,
+    envs: &EnvArena,
+    strings: &StringArena,
+) -> Result<Value, String> {
     match atom {
         Atom::Noop => Ok(Value::None),
         Atom::Bool(b) => Ok(Value::Bool(b)),
         Atom::Char(c) => Ok(Value::Char(c)),
         Atom::Num(n) => Ok(Value::Num(n)),
-        Atom::Str(s) => Ok(Value::Str(Some(StringIdx::Static(s)))),
+        Atom::Str(s) => Ok(Value::Str(strings.interned(s))),
         Atom::Func(f) => {
             // Create a closure by capturing the current environment
             Ok(Value::Closure(Closure::new(env, f)))
@@ -56,6 +61,7 @@ pub fn eval_atom(atom: Atom, env: EnvIdx, envs: &EnvArena) -> Result<Value, Stri
     }
 }
 
+/// Execute one instruction and produce the next machine state.
 pub trait Eval {
     fn eval(&self, env: EnvIdx, cont: Cont, ctx: &mut Ctx, heap: &mut Heap) -> MachineState;
 }
@@ -88,47 +94,64 @@ impl Eval for Expr {
 impl Eval for RetExpr {
     fn eval(&self, env: EnvIdx, mut cont: Cont, ctx: &mut Ctx, heap: &mut Heap) -> MachineState {
         // Evaluate the return machine state of value
-        let value = match eval_atom(self.arg.get(&ctx.ir), env, &heap.envs) {
+        let value = match eval_atom(self.arg.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
 
-        // Remove the top continuation frame
-        let Some(cont_frame) = cont.pop() else {
-            // If the continuation is empty, return the value
-            return MachineState::Value(value);
-        };
+        loop {
+            // Remove the top continuation frame
+            let Some(cont_frame) = cont.pop() else {
+                // If the continuation is empty, return the value
+                return MachineState::Value(value);
+            };
 
-        match cont_frame {
-            ContFrame::Pure { var, body, env } => {
-                // M-RETCONT: <return V | γ | ((γ', x, N) :: σ, χ) :: κ> --> <N | γ'[x ↦ V] | (σ, χ) :: κ>
-                //
-                // When a return expression with value V reaches a pure continuation frame:
-                // 1. The value V is evaluated in the current environment γ
-                // 2. We extract the pure continuation frame containing variable x, body N, and environment γ'
-                // 3. We bind the value V to variable x in the environment γ'
-                // 4. We continue by evaluating N in this updated environment
-                // 5. The continuation stack is updated by removing the top pure frame
+            return match cont_frame {
+                ContFrame::Pure { var, body, env } => {
+                    // M-RETCONT: <return V | γ | ((γ', x, N) :: σ, χ) :: κ> --> <N | γ'[x ↦ V] | (σ, χ) :: κ>
+                    //
+                    // When a return expression with value V reaches a pure continuation frame:
+                    // 1. The value V is evaluated in the current environment γ
+                    // 2. We extract the pure continuation frame containing variable x, body N, and environment γ'
+                    // 3. We bind the value V to variable x in the environment γ'
+                    // 4. We continue by evaluating N in this updated environment
+                    // 5. The continuation stack is updated by removing the top pure frame
 
-                // Create new environment with the bound variable
-                let env = heap.envs.insert(env, var, value);
+                    // Create new environment with the bound variable
+                    let env = heap.envs.insert(env, var, value);
 
-                // Continue with the next expression
-                MachineState::Standard(StandardConfig {
-                    control: body.get(&ctx.ir),
-                    env,
-                    cont,
-                })
-            }
-            ContFrame::Handler { handler, env } => {
-                eval_handler_frame(handler, env, value, cont, ctx, heap, *self)
-            }
-            ContFrame::NumRec { data, step } => eval_num_rec(data, step, value, cont, ctx, heap),
-            ContFrame::ListRec { data, step } => eval_list_rec(data, step, value, cont, ctx, heap),
-            ContFrame::RecordRec { data, step } => {
-                eval_record_rec(data, step, value, cont, ctx, heap)
-            }
-            ContFrame::StrRec { data, step } => eval_str_rec(data, step, value, cont, ctx, heap),
+                    // Continue with the next expression
+                    MachineState::Standard(StandardConfig {
+                        control: body.get(&ctx.ir),
+                        env,
+                        cont,
+                    })
+                }
+                ContFrame::Handler { handler, env } => match handler.return_clause {
+                    // Pass the value already evaluated in the source environment.
+                    ReturnClause::Identity => continue,
+                    ReturnClause::Function(func) => {
+                        eval_handler_frame(func, env, value, cont, ctx, heap)
+                    }
+                },
+                ContFrame::Resume(mut saved) => {
+                    // The top saved frame receives the clause's result at its `do` site.
+                    cont.append(&mut saved);
+                    continue;
+                }
+                ContFrame::NumRec { index, end, step } => {
+                    eval_num_rec(index, end, step, value, cont, ctx, heap)
+                }
+                ContFrame::ListRec { data, step } => {
+                    eval_list_rec(data, step, value, cont, ctx, heap)
+                }
+                ContFrame::RecordRec { data, step } => {
+                    eval_record_rec(data, step, value, cont, ctx, heap)
+                }
+                ContFrame::StrRec { data, step } => {
+                    eval_str_rec(data, step, value, cont, ctx, heap)
+                }
+            };
         }
     }
 }
@@ -144,57 +167,36 @@ impl Eval for RetExpr {
 // 4. Use the continuation κ below the current handler frame
 #[inline]
 fn eval_handler_frame(
-    handler: Handler,
+    Func { param, body }: Func,
     env: EnvIdx,
     value: Value,
     cont: Cont,
     ctx: &Ctx,
     heap: &mut Heap,
-    expr: RetExpr,
 ) -> MachineState {
-    match handler.return_clause {
-        ReturnClause::Identity => {
-            // Identity function just returns the value
-            if cont.is_empty() {
-                // No more frames, return the final value
-                MachineState::Value(value)
-            } else {
-                // Continue with the next frame
-                MachineState::Standard(StandardConfig {
-                    control: Expr::from(expr),
-                    env,
-                    cont,
-                })
-            }
-        }
-        ReturnClause::Function(Func { param, body }) => {
-            // Create a new environment with the value bound to param
-            let env = heap.envs.insert(env, param, value);
+    // Create a new environment with the value bound to param
+    let env = heap.envs.insert(env, param, value);
 
-            // Evaluate the return handler body
-            MachineState::Standard(StandardConfig {
-                control: body.get(&ctx.ir),
-                env,
-                cont,
-            })
-        }
-    }
+    // Evaluate the return handler body
+    MachineState::Standard(StandardConfig {
+        control: body.get(&ctx.ir),
+        env,
+        cont,
+    })
 }
 
 #[inline]
 fn eval_num_rec(
-    data: f64,
+    index: usize,
+    end: usize,
     step: Closure,
     value: Value,
     mut cont: Cont,
     ctx: &Ctx,
     heap: &mut Heap,
 ) -> MachineState {
-    if data >= 1.0 {
-        cont.push(ContFrame::NumRec {
-            data: data - 1.0,
-            step,
-        });
+    if index + 1 < end {
+        cont.push(ContFrame::num_rec(index + 1, end, step));
     }
 
     let Closure {
@@ -204,7 +206,10 @@ fn eval_num_rec(
 
     // Create argument for the step function
     let acc = (ctx.lexicon.label(BuiltinLabel::Acc), value); // value = result from previous step
-    let head = (ctx.lexicon.label(BuiltinLabel::Head), Value::Num(data));
+    let head = (
+        ctx.lexicon.label(BuiltinLabel::Head),
+        Value::Num(index as f64),
+    );
     let record = heap.records.alloc_fixed([acc, head]);
 
     let env = heap.envs.insert(env, param, Value::Record(record));
@@ -264,7 +269,7 @@ fn eval_record_rec(
 
     let key = (
         ctx.lexicon.label(BuiltinLabel::Key),
-        Value::Str(Some(StringIdx::Static(first.0))),
+        Value::Str(heap.strings.interned(first.0)),
     );
     let val = (ctx.lexicon.label(BuiltinLabel::Value), first.1);
     let head = heap.records.alloc_fixed([key, val]);
@@ -333,12 +338,15 @@ fn eval_str_rec(
 
 // M-APP: <V W | γ | κ> --> <M | γ'[x ↦ W] | κ> if V = (γ', λx.M)
 //
-// This rule describes function application in the CEK machine:
-// 1. V is a function value evaluating to a closure with environment γ' and function body M with parameter x
-// 2. W is the argument value being passed to the function
-// 3. The machine transitions to evaluating the function body M
-// 4. Using an extended environment that adds the binding [x ↦ W] to the function's captured environment γ'
-// 5. The continuation κ remains unchanged during function application
+// In the paper's rule the caller's continuation is already in κ. Kola's call
+// instruction also carries a result binding y and a successor N to save on κ.
+// <let y ← V W in N | γ | κ> --> <M | γ'[x ↦ w] | (γ, y, N) :: κ>
+// if V evaluates to (γ', λx.M) and W evaluates to w in γ.
+//
+// 1. Evaluate the function atom V and argument atom W in the caller's environment γ.
+// 2. Save the caller's environment γ, result binding y, and successor N in a pure frame.
+// 3. Bind the parameter x to the argument value w in the closure's environment γ'.
+// 4. Enter the function body M with the extended environment and the new continuation.
 impl Eval for CallExpr {
     fn eval(&self, env: EnvIdx, mut cont: Cont, ctx: &mut Ctx, heap: &mut Heap) -> MachineState {
         let Self {
@@ -349,12 +357,12 @@ impl Eval for CallExpr {
         } = *self;
 
         // Get the function and argument
-        let func_val = match eval_atom(func.get(&ctx.ir), env, &heap.envs) {
+        let func_val = match eval_atom(func.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
 
-        let arg_val = match eval_atom(arg.get(&ctx.ir), env, &heap.envs) {
+        let arg_val = match eval_atom(arg.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
@@ -519,12 +527,15 @@ fn eval_builtin(
     }
 }
 //
-// M-HANDLE: ⟨handle M with H | γ | κ⟩ → ⟨M | γ | ([], (γ, H)) :: κ⟩
+// M-HANDLE in Liberating Effects with Rows and Handlers:
+// ⟨handle M with H | γ | κ⟩ → ⟨M | γ | ([], (γ, H)) :: κ⟩
 //
 // This rule pushes a handler frame onto the continuation stack and
 // continues evaluating the source computation M with the handler available.
+// Kola's explicit result binding adds a pure continuation below the handler:
+// ⟨let x ← handle M with H in N | γ | κ⟩ → ⟨M | γ | (γ, H) :: (γ, x, N) :: κ⟩
 impl Eval for HandleExpr {
-    fn eval(&self, env: EnvIdx, mut cont: Cont, _ctx: &mut Ctx, _heap: &mut Heap) -> MachineState {
+    fn eval(&self, env: EnvIdx, mut cont: Cont, ctx: &mut Ctx, _heap: &mut Heap) -> MachineState {
         let Self {
             bind,
             source,
@@ -539,16 +550,15 @@ impl Eval for HandleExpr {
         let handler = Handler::from_clauses(clause);
         let handler_frame = ContFrame::handler(handler, env);
 
-        // Push handler frame first ([], (γ, H)) :: κ
-        // This ensures the handler is deeper in the stack
-        cont.push(handler_frame);
-
-        // Push the frame with our ANF continuation on top
+        // Push the frame that binds the result and continues outside the handler.
         cont.push(pure_frame);
+
+        // Install the handler above the result frame so it is active during `source`.
+        cont.push(handler_frame);
 
         // Continue evaluating the source computation with the handler active
         MachineState::Standard(StandardConfig {
-            control: Expr::Ret(RetExpr { arg: source }),
+            control: source.get(&ctx.ir),
             env,
             cont,
         })
@@ -584,18 +594,15 @@ impl Eval for DoExpr {
     }
 }
 
-// M-LET : <let x ← M in N | γ | (σ, χ) :: κ> --> <M | γ | ((γ, x, N) :: σ, χ) :: κ>
+// M-LET : <let x ← V in N | γ | κ> --> <N | γ[x ↦ v] | κ>, if V evaluates to v in γ
 //
-// This rule handles let-bindings in the CEK machine. When evaluating a let-expression:
-// 1. We push a pure continuation frame onto the current continuation stack
-// 2. The pure frame captures: the current environment (γ), the variable to be bound (x),
-//    and the body expression (N) to evaluate after binding
-// 3. We then proceed to evaluate the right-hand-side expression (M) with the current environment
-// 4. When M evaluates to a value, it will be bound to x via the continuation mechanism,
-//    which will then evaluate N with the extended environment
+// This rule handles an IR let binding in the CEK machine.
+// 1. Evaluate the atom V in the current environment γ.
+// 2. Bind its value v to x in the environment.
+// 3. Continue at N with the extended environment and the same continuation κ.
 impl Eval for LetExpr {
     fn eval(&self, env: EnvIdx, cont: Cont, ctx: &mut Ctx, heap: &mut Heap) -> MachineState {
-        let value = match eval_atom(self.value.get(&ctx.ir), env, &heap.envs) {
+        let value = match eval_atom(self.value.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
@@ -611,15 +618,14 @@ impl Eval for LetExpr {
     }
 }
 
-// M-IF: <if V then M else N | γ | κ> --> <M | γ | κ>, if V evaluates to true
-//                                     --> <N | γ | κ>, if V evaluates to false
+// M-IF: <let x ← if V then M else N in P | γ | κ> --> <M | γ | (γ, x, P) :: κ>, if V evaluates to true
+//                                                 --> <N | γ | (γ, x, P) :: κ>, if V evaluates to false
 //
-// This rule describes conditional branching in the CEK machine:
-// 1. We evaluate the condition V in the current environment γ
-// 2. If the condition evaluates to true, we continue by evaluating the "then" branch M
-// 3. If the condition evaluates to false, we continue by evaluating the "else" branch N
-// 4. In both cases, we maintain the same environment γ and continuation κ
-// 5. The machine state transitions directly to evaluating the selected branch
+// This rule describes conditional branching in the CEK machine.
+// 1. Evaluate the predicate atom V in the current environment γ.
+// 2. Push a pure continuation frame holding γ, the result binding x, and the next expression N.
+// 3. Evaluate the selected branch in γ with the new continuation.
+// 4. When the branch returns, bind its result to x in the saved environment and continue at N.
 impl Eval for IfExpr {
     fn eval(&self, env: EnvIdx, mut cont: Cont, ctx: &mut Ctx, heap: &mut Heap) -> MachineState {
         let Self {
@@ -631,7 +637,7 @@ impl Eval for IfExpr {
         } = *self;
 
         // Evaluate the predicate
-        let pred_val = match eval_atom(predicate.get(&ctx.ir), env, &heap.envs) {
+        let pred_val = match eval_atom(predicate.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
@@ -692,7 +698,7 @@ impl Eval for UnaryExpr {
         } = *self;
 
         // Evaluate the operand
-        let arg_val = match eval_atom(arg.get(&ctx.ir), env, &heap.envs) {
+        let arg_val = match eval_atom(arg.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
@@ -737,8 +743,8 @@ pub fn eval_binary_op(
         BinaryOp::And => eval_and(left, right),
         BinaryOp::Or => eval_or(left, right),
 
-        BinaryOp::Eq => eval_eq(left, right),
-        BinaryOp::NotEq => eval_not_eq(left, right),
+        BinaryOp::Eq => Ok(Value::Bool(eval_eq(left, right, heap))),
+        BinaryOp::NotEq => Ok(Value::Bool(!eval_eq(left, right, heap))),
 
         BinaryOp::Merge => eval_merge(left, right, heap),
         BinaryOp::Concat => eval_concat(left, right, heap),
@@ -836,13 +842,11 @@ fn eval_or(left: Value, right: Value) -> Result<Value, String> {
 }
 
 #[inline]
-fn eval_eq(left: Value, right: Value) -> Result<Value, String> {
-    Ok(Value::Bool(left == right))
-}
-
-#[inline]
-fn eval_not_eq(left: Value, right: Value) -> Result<Value, String> {
-    Ok(Value::Bool(left != right))
+fn eval_eq(left: Value, right: Value, heap: &mut Heap) -> bool {
+    match (left, right) {
+        (Value::Str(Some(left)), Value::Str(Some(right))) => heap.strings.eq(left, right),
+        _ => left == right,
+    }
 }
 
 #[inline]
@@ -892,13 +896,13 @@ impl Eval for BinaryExpr {
         } = *self;
 
         // Evaluate the left operand
-        let left_val = match eval_atom(lhs.get(&ctx.ir), env, &heap.envs) {
+        let left_val = match eval_atom(lhs.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
 
         // Evaluate the right operand
-        let right_val = match eval_atom(rhs.get(&ctx.ir), env, &heap.envs) {
+        let right_val = match eval_atom(rhs.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
@@ -933,7 +937,7 @@ impl Eval for ListExpr {
         let item_iter = ctx
             .ir
             .iter_items(head)
-            .map(|item| eval_atom(item.value.get(&ctx.ir), env, &heap.envs));
+            .map(|item| eval_atom(item.value.get(&ctx.ir), env, &heap.envs, &heap.strings));
 
         let list = match heap.lists.try_alloc_from_iter(item_iter) {
             Ok(list_idx) => list_idx,
@@ -965,7 +969,7 @@ impl Eval for RecordExpr {
             .ir
             .iter_fields(head)
             .map(|RecordField { label, value, .. }| {
-                eval_atom(value.get(&ctx.ir), env, &heap.envs)
+                eval_atom(value.get(&ctx.ir), env, &heap.envs, &heap.strings)
                     .map(|val| (label, val))
                     .map_err(|err| format!("Error evaluating field '{}': {}", label, err))
             });
@@ -1006,13 +1010,13 @@ impl Eval for RecordExtendExpr {
         } = *self;
 
         // Evaluate the base record
-        let record_val = match eval_atom(base.get(&ctx.ir), env, &heap.envs) {
+        let record_val = match eval_atom(base.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
 
         // Evaluate the value to extend with
-        let extend_value = match eval_atom(value.get(&ctx.ir), env, &heap.envs) {
+        let extend_value = match eval_atom(value.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
@@ -1066,7 +1070,7 @@ impl Eval for RecordRestrictExpr {
         } = *self;
 
         // Evaluate the base record
-        let record_val = match eval_atom(base.get(&ctx.ir), env, &heap.envs) {
+        let record_val = match eval_atom(base.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
@@ -1107,8 +1111,8 @@ pub fn eval_record_op(op: RecordUpdateOp, left: Value, right: Value) -> Result<V
         (RecordUpdateOp::AddAssign, Value::Num(l), Value::Num(r)) => Ok(Value::Num(l + r)),
         (RecordUpdateOp::SubAssign, Value::Num(l), Value::Num(r)) => Ok(Value::Num(l - r)),
         (RecordUpdateOp::MulAssign, Value::Num(l), Value::Num(r)) => Ok(Value::Num(l * r)),
-        (RecordUpdateOp::DivAssign, Value::Num(l), Value::Num(r)) => Ok(Value::Num(l / r)), // TODO check for division by zero?
-        (RecordUpdateOp::RemAssign, Value::Num(l), Value::Num(r)) => Ok(Value::Num(l % r)),
+        (RecordUpdateOp::DivAssign, Value::Num(_), Value::Num(_)) => eval_div(left, right),
+        (RecordUpdateOp::RemAssign, Value::Num(_), Value::Num(_)) => eval_rem(left, right),
         (op, left, right) => Err(format!(
             "Cannot apply record update operation {:?} to: {:?} and {:?}",
             op, left, right
@@ -1134,13 +1138,13 @@ impl Eval for RecordUpdateExpr {
         } = *self;
 
         // Evaluate the base record
-        let record_val = match eval_atom(base.get(&ctx.ir), env, &heap.envs) {
+        let record_val = match eval_atom(base.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
 
         // Evaluate the value to update with
-        let update_val = match eval_atom(value.get(&ctx.ir), env, &heap.envs) {
+        let update_val = match eval_atom(value.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
@@ -1156,11 +1160,18 @@ impl Eval for RecordUpdateExpr {
         // Get field path as StrKeys
         let field_iter = ctx.ir.iter_path(Some(path)).map(|fp| fp.label);
 
-        // Use Record's update_at_path method
-        let update_fn = |cur: Value| eval_record_op(op, cur, update_val).ok();
+        // The arena rolls back a failed update. Keep the evaluator's error for the caller.
+        let mut evaluation_error = None;
+        let update_fn = |cur| {
+            eval_record_op(op, cur, update_val)
+                .map_err(|error| evaluation_error = Some(error))
+                .ok()
+        };
         let record = match heap.records.update_at_path(record, field_iter, update_fn) {
             Ok(record) => record,
-            Err(err) => return MachineState::Error(err.to_string()),
+            Err(err) => {
+                return MachineState::Error(evaluation_error.unwrap_or_else(|| err.to_string()));
+            }
         };
 
         // Bind the updated record to the variable in the environment
@@ -1192,7 +1203,7 @@ impl Eval for RecordAccessExpr {
         } = *self;
 
         // Evaluate the record
-        let record_val = match eval_atom(base.get(&ctx.ir), env, &heap.envs) {
+        let record_val = match eval_atom(base.get(&ctx.ir), env, &heap.envs, &heap.strings) {
             Ok(value) => value,
             Err(err) => return MachineState::Error(err),
         };
@@ -1398,15 +1409,11 @@ fn eval_is_str(is_str: &IsStr, env: EnvIdx, cont: Cont, heap: &mut Heap) -> Mach
         None => return MachineState::Error(format!("Unbound variable: {}", source)),
     };
 
-    let next_matcher = match source_val {
-        Value::Str(Some(s)) => {
-            if heap.strings.eq(s, StringIdx::Static(payload)) {
-                on_success
-            } else {
-                on_failure
-            }
-        }
-        _ => on_failure,
+    let literal = Value::Str(heap.strings.interned(payload));
+    let next_matcher = if eval_eq(source_val, literal, heap) {
+        on_success
+    } else {
+        on_failure
     };
 
     MachineState::Pattern(PatternConfig {
