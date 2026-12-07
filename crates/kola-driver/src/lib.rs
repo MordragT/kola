@@ -1,3 +1,13 @@
+//! Run Kola compiler stages on a project entry file.
+//!
+//! [`Driver`] owns the interner, builtin lexicon, and printing options for CLI
+//! invocations. Each invocation supplies the compiler passes with a source
+//! manager and a shared diagnostic report.
+//!
+//! [`Driver::parse`], [`Driver::bind`], [`Driver::link`], and [`Driver::type_check`]
+//! print the corresponding representation. [`Driver::compile`] prints executable
+//! IR, and [`Driver::run`] evaluates the public entry point.
+
 use std::{io, sync::Arc};
 
 use camino::Utf8Path;
@@ -27,6 +37,11 @@ use kola_typer::{
     print::TypeDecorator,
 };
 
+/// Runs the compiler stages and evaluator for CLI commands.
+///
+/// The stage methods return `Ok(Some(output))` on success and `Ok(None)` after
+/// reporting a compiler failure. I/O errors from canonicalizing the entry path
+/// or writing diagnostics are returned as `Err`.
 pub struct Driver {
     io: Arc<dyn FileSystem>,
     arena: Bump,
@@ -36,6 +51,10 @@ pub struct Driver {
 }
 
 impl Driver {
+    /// Create a driver with the filesystem used to load project sources.
+    ///
+    /// Command methods canonicalize the entry path on the host filesystem before
+    /// passing it to the source manager.
     pub fn new(io: impl FileSystem + 'static) -> Self {
         let mut str_interner = StrInterner::default();
         let lexicon = BuiltinLexicon::new(&mut str_interner);
@@ -49,7 +68,7 @@ impl Driver {
         }
     }
 
-    /// Parse the project and print its syntax trees.
+    /// Parse the project from its entry file and print the tokens and syntax trees.
     pub fn parse(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<TreeMap>> {
         self.with_report(path.as_ref(), |driver, path, sources, report| {
             driver
@@ -74,7 +93,7 @@ impl Driver {
         })
     }
 
-    /// Type-check a linked program and print each contextual declaration.
+    /// Link and type-check the project from its entry file, then print its typed declarations.
     pub fn type_check(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<TypedProgram>> {
         self.with_report(path.as_ref(), |driver, path, sources, report| {
             let program = driver.link_files(path, sources, report, false)?;
@@ -82,7 +101,7 @@ impl Driver {
         })
     }
 
-    /// Compile a checked entry point and print the resulting IR.
+    /// Compile the project from its entry file and print the IR for its public `main`.
     pub fn compile(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<Program>> {
         self.with_report(path.as_ref(), |driver, path, sources, report| {
             driver.compile_files(path, sources, report, true)
@@ -90,6 +109,10 @@ impl Driver {
     }
 
     /// Compile and evaluate the public entry point.
+    ///
+    /// Prints the execution result on success. A reported compiler or runtime
+    /// failure also returns `Ok(())`. Uses the same I/O error convention as the
+    /// other [`Driver`] commands.
     pub fn run(mut self, path: impl AsRef<Utf8Path>) -> io::Result<()> {
         let path = path.as_ref().canonicalize_utf8()?;
         let Some(Program { ir }) = self.with_report(&path, |driver, path, sources, report| {
