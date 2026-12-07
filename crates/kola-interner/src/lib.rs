@@ -1,3 +1,12 @@
+//! Typed keys for interned strings and UTF-8 paths.
+//!
+//! [`StrInterner`] and [`PathInterner`] assign compact keys to distinct values.
+//! Use [`Interner::intern`] to obtain a key and [`Interner::lookup`] to search
+//! without inserting. Interpret a key with the interner that issued it.
+//!
+//! [`ext::InternerExt`] supplies the interner when displaying or serializing values
+//! that use interned keys.
+
 #![feature(const_cmp)]
 #![feature(const_trait_impl)]
 
@@ -15,6 +24,11 @@ use rustc_hash::FxBuildHasher;
 
 pub mod ext;
 
+/// A copyable key for a slot holding a value of type `T`.
+///
+/// The issuing interner gives the slot its meaning. Independent interners can
+/// assign equal keys to different values of the same type. Cloning an interner
+/// preserves the slots already present.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Key<T: ?Sized> {
     id: NonZeroU32,
@@ -71,10 +85,12 @@ impl<T: ?Sized> std::fmt::Debug for Key<T> {
 }
 
 impl<T: ?Sized> Key<T> {
+    /// Return the zero-based slot index as a `usize`.
     pub fn as_usize(&self) -> usize {
         self.id.get() as usize - 1
     }
 
+    /// Return the zero-based slot index as a `u32`.
     pub fn id(&self) -> u32 {
         self.id.get() - 1
     }
@@ -111,22 +127,18 @@ impl DisplayWith<PathInterner> for PathKey {
     }
 }
 
-/// A flexible interner that efficiently stores unique values.
+/// Stores one owned copy of each distinct value and assigns it a [`Key`].
 ///
-/// This implementation:
-/// - Stores each unique value exactly once
-/// - Supports efficient lookups with borrowed forms
-/// - Accepts both borrowed and owned values via `Cow`
-/// - Minimizes cloning by only creating owned values when necessary
+/// `B` is the borrowed form used for equality and hashing, such as `str`.
+/// Storage uses its [`ToOwned::Owned`] form. [`Self::intern`] accepts either form
+/// via [`Cow`] and keeps the owned value only for new entries. `S` builds the hashers
+/// used by the index and defaults to [`RandomState`].
 ///
-/// # Type Parameters
+/// # Indexing
 ///
-/// - `B`: The borrowed type (e.g., `str`)
-/// - `S`: The hasher type (default is `RandomState`)
-///
-/// The `B` type must be:
-/// - ToOwned (can create an owned type from B)
-/// - Eq + Hash (required for HashMap lookups)
+/// Indexing with a key panics if its slot is out of bounds. Indexing with a
+/// borrowed value panics if the value is absent. Use [`Self::get`] and
+/// [`Self::lookup`] for optional access.
 pub struct Interner<B, S = RandomState>
 where
     B: ?Sized + ToOwned + Eq + Hash + 'static,
@@ -241,7 +253,7 @@ where
         }
     }
 
-    /// Creates a new empty interner with the specified capacity and hasher.l
+    /// Creates a new empty interner with the specified capacity and hasher.
     pub fn with_capacity_and_hasher(capacity: usize, hasher: S) -> Self {
         Self {
             values: Vec::with_capacity(capacity),
@@ -250,11 +262,7 @@ where
         }
     }
 
-    /// Interns a value, returning its index.
-    ///
-    /// Accepts either borrowed or owned values via `Cow`.
-    /// If the value is already interned, returns its existing index.
-    /// Otherwise, adds the owned value to the interner and returns the new index.
+    /// Returns the key for a borrowed or owned value, inserting it if absent.
     pub fn intern<'a>(&mut self, value: impl Into<Cow<'a, B>>) -> Key<B> {
         let value = value.into();
         let Self {
@@ -279,9 +287,10 @@ where
         key
     }
 
-    /// Gets a reference to a value by its index.
+    /// Returns a borrowed value by key, or `None` if the slot is out of bounds.
     ///
-    /// Returns `None` if the index is out of bounds.
+    /// A key from an unrelated interner can designate an occupied slot with a
+    /// different value. Use the interner that issued the key.
     pub fn get(&self, key: Key<B>) -> Option<&B> {
         self.values.get(key.as_usize()).map(Borrow::borrow)
     }
@@ -291,10 +300,7 @@ where
         self.lookup(value).is_some()
     }
 
-    /// Looks up a value in the interner.
-    ///
-    /// If the value is interned, returns its index.
-    /// Otherwise, returns None.
+    /// Returns the key for an existing value without inserting it.
     pub fn lookup(&self, value: &B) -> Option<Key<B>> {
         let hash = self.hasher.hash_one(value);
         self.index

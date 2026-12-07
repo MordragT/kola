@@ -6,6 +6,10 @@ use serde::Serialize;
 
 use crate::Interner;
 
+/// Pairs a value with the interner used to resolve its keys for output.
+///
+/// The wrapper supports [`Display`](fmt::Display) when the value implements
+/// [`DisplayWith`], and [`Serialize`] when it implements [`SerializeWith`].
 pub struct WithInterner<'a, T, I> {
     pub value: &'a T,
     pub interner: &'a I,
@@ -38,13 +42,16 @@ where
     }
 }
 
+/// Display and serialization helpers for values that need a string or path interner.
 pub trait InternerExt<B, S>: Sized
 where
     B: ?Sized + ToOwned + Eq + Hash + 'static,
     <B as ToOwned>::Owned: Borrow<B> + 'static,
 {
+    /// Borrow the value and this interner together for output.
     fn with<'a, T>(&'a self, value: &'a T) -> WithInterner<'a, T, Interner<B, S>>;
 
+    /// Format the value using this interner.
     #[inline]
     fn to_string<T>(&self, value: &T) -> String
     where
@@ -53,6 +60,7 @@ where
         self.with(value).to_string()
     }
 
+    /// Serialize the value to pretty-printed JSON using this interner.
     #[inline]
     fn to_json<T>(&self, value: &T) -> serde_json::Result<String>
     where
