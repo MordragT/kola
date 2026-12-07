@@ -13,6 +13,7 @@ use crate::{
     subst::Substitution,
 };
 
+/// A variable identified by its numeric ID and its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TypeVar {
     id: u32,
@@ -57,12 +58,14 @@ impl TypeVar {
         self.kind
     }
 
+    /// Check whether the two variables have the same kind.
     pub fn can_unify(&self, other: &TypeVar) -> bool {
         // Two TypeVars can unify if they have the same kind
         // (or if they are equal of course but then they already have the same kind)
         self.kind == other.kind
     }
 
+    /// Allocate a new variable of this variable's kind.
     pub fn fresh(&self) -> Self {
         // Generate a new TypeVar with the same kind but a new id
         Self {
@@ -71,6 +74,7 @@ impl TypeVar {
         }
     }
 
+    /// Resolve this variable through `s` and cache the resolved replacement if present.
     pub fn try_apply(&self, s: &mut Substitution) -> Option<MonoType> {
         let ty = s.get(self).cloned();
         ty.map(|mut ty| {

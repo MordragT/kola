@@ -1,3 +1,9 @@
+//! The types used during inference and checking.
+//!
+//! A [`MonoType`] describes a value type, and a [`PolyType`] binds selected
+//! variables in a monotype. A [`CompType`] pairs a value type with an effect row
+//! and forms the output of a [`FuncType`].
+
 use kola_span::IntoDiagnostic;
 use std::ops::ControlFlow;
 use thiserror::Error;
@@ -49,8 +55,9 @@ pub enum TypeConversionError {
 
 impl IntoDiagnostic for TypeConversionError {}
 
+/// Common kind, class, and variable queries for traversable types.
 pub trait Typed: TypeVisitable + CheckClass + CheckKind {
-    /// occurs check
+    /// Check whether this type contains an occurrence of `var`.
     fn contains(&self, var: &TypeVar) -> bool {
         struct Occured;
         struct OccursChecker<'t>(&'t TypeVar);
@@ -74,6 +81,7 @@ pub trait Typed: TypeVisitable + CheckClass + CheckKind {
         }
     }
 
+    /// Return the sorted, deduplicated variables outside the supplied `bound` set.
     fn free_vars(&self, bound: &[TypeVar]) -> Vec<TypeVar> {
         let mut vars = self.type_vars();
         vars.retain(|tv| !bound.contains(tv));
@@ -83,12 +91,14 @@ pub trait Typed: TypeVisitable + CheckClass + CheckKind {
         vars
     }
 
+    /// Collect all variable occurrences in traversal order, including repeats.
     fn type_vars(&self) -> Vec<TypeVar> {
         let mut vars = Vec::new();
         self.extend_type_vars(&mut vars);
         vars
     }
 
+    /// Append all variable occurrences in traversal order.
     fn extend_type_vars(&self, vars: &mut Vec<TypeVar>) {
         struct VarsFinder<'t>(&'t mut Vec<TypeVar>);
 

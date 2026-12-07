@@ -10,7 +10,7 @@ use crate::{
     subst::Substitution,
 };
 
-/// A key-value pair representing a property type in a record.
+/// The label and type of a record field, variant alternative, or effect operation.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct LabeledType {
     pub label: LabelOrVar,
@@ -83,13 +83,10 @@ derive that:
 */
 
 // An extensible row type.
+/// A sequence of labeled entries for a record, variant, or computation effect.
 ///
-/// A row is either `Empty`, meaning it has no properties,
-/// or it is an extension of a row.
-///
-/// A record may extend what is referred to as a *row
-/// variable*. A row variable is a type variable that
-/// represents an unknown row type.
+/// Each extension adds a labeled entry to a tail. A closed row ends in `Empty`.
+/// An open row ends in a row variable that stands for the remaining entries.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Row {
     /// A row that has no properties.

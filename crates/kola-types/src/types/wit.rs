@@ -11,8 +11,8 @@ use crate::{
     subst::Substitution,
 };
 
-/// Represents a type representation in the system
-/// Useful for Type Reification
+/// The type of a value that represents a type in a program.
+/// The wrapped monotype is the type represented by that value (type reification).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WitType(pub MonoType);
 

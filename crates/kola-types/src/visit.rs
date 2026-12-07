@@ -1,6 +1,7 @@
 use crate::types;
 use std::ops::ControlFlow;
 
+/// Traverse borrowed types with overridable hooks and `ControlFlow` for early exit.
 pub trait TypeVisitor: Sized {
     type BreakValue;
 
@@ -93,6 +94,7 @@ pub trait TypeVisitor: Sized {
     }
 }
 
+/// Traverse and modify types through overridable hooks.
 pub trait TypeVisitorMut: Sized {
     type BreakValue;
 
@@ -194,6 +196,7 @@ pub trait TypeVisitorMut: Sized {
     }
 }
 
+/// Dispatch a type to its shared or mutable visitor hook.
 pub trait TypeVisitable {
     fn visit_type_by<V>(&self, visitor: &mut V) -> ControlFlow<V::BreakValue>
     where

@@ -8,7 +8,7 @@ pub trait BoundVars {
     /// Extends the given vector with the type variables that are bound in this type.
     fn extend_bound_vars(&self, vars: &mut Vec<TypeVar>);
 
-    /// Returns the type variables that are bound in this type.
+    /// Return the bound variables in sorted order, with duplicates removed.
     fn bound_vars(&self) -> Vec<TypeVar> {
         let mut vars = Vec::new();
         self.extend_bound_vars(&mut vars);
@@ -18,6 +18,7 @@ pub trait BoundVars {
     }
 }
 
+/// Maps inference variables to replacement types and caches resolved mappings.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Substitution {
     table: HashMap<TypeVar, MonoType>,
@@ -68,6 +69,7 @@ impl Substitution {
         }
     }
 
+    /// Look up the replacement for `tv`, preferring a cached resolved type.
     pub fn get(&self, tv: &TypeVar) -> Option<&MonoType> {
         self.cache.get(tv).or_else(|| self.table.get(tv))
     }
@@ -76,10 +78,13 @@ impl Substitution {
         self.cache.contains_key(tv) || self.table.contains_key(tv)
     }
 
+    /// Insert a direct mapping and return the previous direct mapping, if any.
+    /// Existing cached resolutions continue to take precedence in [`Self::get`].
     pub fn insert(&mut self, tv: TypeVar, ty: MonoType) -> Option<MonoType> {
         self.table.insert(tv, ty)
     }
 
+    /// Cache a resolved replacement for `tv` alongside the direct mappings.
     pub fn cache(&mut self, tv: TypeVar, ty: &MonoType) {
         self.cache
             .entry(tv)

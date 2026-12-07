@@ -6,14 +6,17 @@ use serde::{Deserialize, Serialize};
 use super::{MonoType, Row};
 use crate::subst::Substitution;
 
-/// Computation type
+/// The returned value type and the algebraic effects a computation may perform.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CompType {
+    /// Type of the value returned by the computation.
     pub ty: MonoType,
+    /// Row of operations the computation may perform. An empty row is pure.
     pub effect: Row,
 }
 
 impl CompType {
+    /// Construct a computation type with an empty effect row.
     pub fn pure(ty: MonoType) -> Self {
         Self {
             ty,

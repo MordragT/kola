@@ -12,6 +12,7 @@ use crate::{
 
 use super::{MergeError, Row, Typed};
 
+/// A record type carrying the row of its field labels and types.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RecordType(pub Row);
 

@@ -19,9 +19,12 @@ use thiserror::Error;
     Deserialize,
 )]
 pub enum Kind {
+    /// An ordinary value type, such as `Num` or a function type.
     #[default]
     Type,
+    /// A row of labeled entries for a record, variant, or computation effect.
     Row,
+    /// A label used as the name of a row entry.
     Label,
 }
 
@@ -32,6 +35,7 @@ pub struct KindError {
     pub actual: Kind,
 }
 
+/// Determine a type's kind and check that it matches a required kind.
 pub trait CheckKind {
     fn kind(&self) -> Kind;
 

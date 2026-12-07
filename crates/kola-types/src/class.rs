@@ -14,7 +14,7 @@ use crate::{
 /// Deferred class requirements, including the source operation that introduced each one.
 pub type TypeClassEnv = IndexMap<TypeVar, Vec<Located<TypeClass>>>;
 
-/// Represents a constraint on a type variable to a specific type class.
+/// An internal requirement on a type, such as support for addition or equality.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum TypeClass {
     Addable,
@@ -47,7 +47,10 @@ pub struct TypeClassError {
     pub actual: MonoType,
 }
 
+/// Check a class requirement or defer it in a [`TypeClassEnv`].
 pub trait CheckClass {
+    /// Validate the requirement against the type. A variable can retain it for
+    /// later checking together with the location that introduced it.
     fn check_class(
         &self,
         requirement: Located<TypeClass>,

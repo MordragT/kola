@@ -12,6 +12,7 @@ use crate::{
 
 use super::{Row, Typed};
 
+/// A variant type carrying the row of its tags and payload types.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct VariantType(pub Row);
 

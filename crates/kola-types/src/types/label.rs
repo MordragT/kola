@@ -16,6 +16,7 @@ use crate::{
 
 use super::Typed;
 
+/// An interned name used to label a row entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Label(pub StrKey);
 
@@ -37,6 +38,7 @@ impl Substitutable<Substitution> for Label {
     }
 }
 
+/// A concrete row label or a variable of kind `Label`.
 #[derive(
     Debug, Display, From, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -55,6 +57,8 @@ impl LabelOrVar {
         Self::Var(var)
     }
 
+    /// Test whether either label is a variable or both concrete labels are equal.
+    /// This test leaves substitutions untouched.
     pub fn can_unify(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Var(var), _) | (_, Self::Var(var)) => {

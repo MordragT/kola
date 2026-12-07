@@ -9,6 +9,7 @@ use crate::{
 
 use super::Typed;
 
+/// A built-in value type without type arguments.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PrimitiveType {
     Unit,

@@ -11,6 +11,7 @@ use crate::{
 
 use super::{MonoType, Typed};
 
+/// A list type carrying the shared type of its elements.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ListType(pub MonoType);
 

@@ -74,6 +74,7 @@ impl PolyType {
         vars
     }
 
+    /// Consume an unquantified scheme and return its monotype body.
     pub fn into_mono(self) -> Result<MonoType, TypeConversionError> {
         if self.forall.is_empty() {
             Ok(self.ty)
@@ -82,6 +83,7 @@ impl PolyType {
         }
     }
 
+    /// Clone the monotype body of an unquantified scheme.
     pub fn to_mono(&self) -> Result<MonoType, TypeConversionError> {
         if self.forall.is_empty() {
             Ok(self.ty.clone())
@@ -90,6 +92,7 @@ impl PolyType {
         }
     }
 
+    /// Borrow the monotype body of an unquantified scheme.
     pub fn as_mono(&self) -> Result<&MonoType, TypeConversionError> {
         if self.forall.is_empty() {
             Ok(&self.ty)
@@ -100,6 +103,7 @@ impl PolyType {
 
     /// The procedure inst(σ) specializes the polytype σ by copying the term
     /// and replacing the bound type variables consistently by new monotype variables.
+    /// Calls `f` with each quantified variable and its fresh replacement, in that order.
     pub fn instantiate(&self, mut f: impl FnMut(TypeVar, TypeVar)) -> MonoType {
         let mut ty = self.ty.clone();
 

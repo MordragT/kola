@@ -10,6 +10,7 @@ use crate::{
     subst::Substitution,
 };
 
+/// A function's argument type and the computation type of its body.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FuncType {
     pub input: MonoType,
