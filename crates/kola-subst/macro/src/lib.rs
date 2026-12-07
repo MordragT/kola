@@ -1,8 +1,18 @@
+//! Derive structural substitution for structs.
+//!
+//! The derive forwards substitution to named or tuple fields and preserves
+//! fields marked `#[substitutable(skip)]`. The `kola-subst` crate re-exports
+//! the derive beside the trait it implements.
+
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, quote};
 use syn::{Data, DeriveInput, Index, parse_macro_input, parse_quote};
 
+/// Derive field-by-field substitution for a `Clone` struct.
+///
+/// Each field must implement `Substitutable` for the supplied substitution type.
+/// Use `#[substitutable(skip)]` to leave a field untouched and waive that bound.
 #[proc_macro_derive(Substitutable, attributes(substitutable))]
 pub fn derive_substitutable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

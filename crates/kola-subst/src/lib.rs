@@ -1,14 +1,12 @@
-//! Generic substitution machinery shared across the compiler.
+//! Traverse values while applying caller-defined substitutions.
 //!
-//! This crate is intentionally dependency-free. It defines the [`Substitutable`]
-//! trait, generic in the substitution type `S`, along with implementations for
-//! standard-library types and the [`merge`] family of helpers used to combine
-//! the `Option` results of `try_apply`.
+//! [`Substitutable`] is generic over the substitution state. Containers forward
+//! operations to their elements, and domain types define how replacement works.
+//! The type checker supplies a substitution for type variables through
+//! `kola-types`.
 //!
-//! Implementations for crate-local collection types live in their respective
-//! crates (`kola-collections`, `kola-tree`, ...), and domain-specific
-//! implementations (e.g. for symbols or monotypes) live in the crates that own
-//! those types.
+//! Derive `Substitutable` for structs whose fields can forward the operation.
+//! Use [`merge`] to combine optional replacement results when rebuilding a value.
 
 pub use kola_subst_macro::Substitutable;
 
@@ -21,10 +19,11 @@ use std::{
 
 /// A value to which a substitution of type `S` can be applied.
 ///
-/// `try_apply` returns `None` when nothing changed, which allows callers to
-/// avoid cloning when a substitution is a no-op.
+/// A `None` result from [`Self::try_apply`] lets callers reuse the original
+/// value without cloning it.
 pub trait Substitutable<S>: Sized {
-    /// Apply a substitution, returning `None` if there was nothing to apply.
+    /// Return a replacement, or `None` to keep the original value.
+    /// The substitution state can change in either case, for example to cache a lookup.
     fn try_apply(&self, s: &mut S) -> Option<Self>;
 
     /// Apply a substitution, returning `self` unchanged if nothing applied.
@@ -32,7 +31,9 @@ pub trait Substitutable<S>: Sized {
         self.try_apply(s).unwrap_or(self)
     }
 
-    /// Apply a substitution in place.
+    /// Apply a substitution to this value in place.
+    /// The default assigns any replacement from [`Self::try_apply`]. Containers
+    /// can override this method to update their elements directly.
     fn apply_mut(&mut self, s: &mut S) {
         if let Some(new) = self.try_apply(s) {
             *self = new;
@@ -213,8 +214,11 @@ where
     }
 }
 
-/// Combine the results of two `try_apply` calls, filling in defaults for the
-/// unchanged side.
+/// Combine two substitution results into a tuple when either has a replacement.
+///
+/// Call the fallback for a missing side only when the other side has a
+/// replacement. If both sides are `None`, return `None` without calling either
+/// fallback.
 pub fn merge<A, B, DA, DB>(
     a: Option<A>,
     default_a: DA,
