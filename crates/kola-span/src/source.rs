@@ -6,9 +6,12 @@ use kola_interner::{PathInterner, PathKey};
 
 use crate::io::{FileSystem, MockFileSystem, RealFileSystem};
 
+/// An interned path ID used with the source manager that loaded it.
 pub type SourceId = PathKey;
+/// Source text and the line index used when rendering diagnostics.
 pub type Source = ariadne::Source<&'static str>;
 
+/// Loads sources and retains their paths and text for diagnostic rendering.
 pub struct SourceManager {
     interner: PathInterner,
     sources: HashMap<SourceId, Source>,
@@ -41,6 +44,7 @@ impl Default for SourceManager {
 }
 
 impl SourceManager {
+    /// Use the supplied filesystem to load source text.
     pub fn new(fs: Arc<dyn FileSystem>) -> Self {
         Self {
             interner: PathInterner::default(),
@@ -62,6 +66,10 @@ impl SourceManager {
         Self::new(Arc::new(fs))
     }
 
+    /// Read the path, assign or reuse its ID, and return the text of this read.
+    ///
+    /// Each successful call retains the returned text for the process lifetime.
+    /// Rendering uses the text from the first successful read for that ID.
     pub fn fetch<'p>(
         &mut self,
         path: impl Into<Cow<'p, Utf8Path>>,
@@ -76,28 +84,34 @@ impl SourceManager {
         Ok((key, leaked))
     }
 
+    /// Look up the ID of an absolute path that has already been loaded.
     pub fn lookup(&self, path: &Utf8Path) -> Option<SourceId> {
         assert!(path.is_absolute());
         self.interner.lookup(path)
     }
 
+    /// Check whether an absolute path has already been loaded.
     pub fn contains(&self, path: &Utf8Path) -> bool {
         assert!(path.is_absolute());
         self.interner.contains(path)
     }
 
+    /// Check whether this manager has cached source text for the ID.
     pub fn contains_key(&self, path: SourceId) -> bool {
         self.sources.contains_key(&path)
     }
 
+    /// Get the cached source text and line index for a loaded ID.
     pub fn get(&self, id: SourceId) -> &Source {
         &self.sources[&id]
     }
 
+    /// Get the path associated with a loaded ID.
     pub fn get_path(&self, id: SourceId) -> &Utf8Path {
         self.interner[id].as_path()
     }
 
+    /// Borrow the filesystem used to load sources.
     pub fn fs(&self) -> &dyn FileSystem {
         &*self.fs
     }

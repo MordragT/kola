@@ -22,6 +22,7 @@ pub fn make_relative(source: &Utf8Path, target: &Utf8Path) -> Utf8PathBuf {
     }
 }
 
+/// Walks a directory breadth-first, visiting each canonical directory at most once.
 pub struct DirWalker {
     queue: VecDeque<Utf8PathBuf>,
     walked: HashSet<Utf8PathBuf>,
@@ -37,9 +38,8 @@ impl DirWalker {
         }
     }
 
-    /// Advance the directory walker to the next file. The returned path will
-    /// be relative to the starting directory's path, even with symlinks
-    /// (it is not canonicalised).
+    /// Advance to the next file and return its path as discovered during traversal.
+    /// Canonical paths are used for file checks and tracking visited directories.
     pub fn next(&mut self, io: &impl FileSystem) -> io::Result<Option<Utf8PathBuf>> {
         while let Some(path) = self.queue.pop_front() {
             let full_path = io.canonicalize(&path)?;
@@ -65,8 +65,10 @@ impl DirWalker {
     }
 }
 
+/// Directory entries, including any errors encountered while reading them.
 pub type ReadDir = Vec<io::Result<Utf8PathBuf>>;
 
+/// File and directory operations used by source loading.
 pub trait FileSystem {
     fn read_dir(&self, path: &Utf8Path) -> io::Result<ReadDir>;
     fn read_file(&self, path: &Utf8Path) -> io::Result<String>;
@@ -77,6 +79,7 @@ pub trait FileSystem {
     fn canonicalize(&self, path: &Utf8Path) -> io::Result<Utf8PathBuf>;
 }
 
+/// A filesystem backed by the host operating system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RealFileSystem;
 
@@ -112,6 +115,7 @@ impl FileSystem for RealFileSystem {
     }
 }
 
+/// An in-memory filesystem containing explicitly registered files and directories.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MockFileSystem {
     files: HashMap<Utf8PathBuf, Option<String>>,

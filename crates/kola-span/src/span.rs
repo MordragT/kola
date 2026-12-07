@@ -3,10 +3,11 @@ use std::{
     ops::{BitAnd, BitOr, Range},
 };
 
+/// A value paired with its range of offsets.
 pub type Spanned<T> = (T, Span);
 
-/// The most basic implementor of `Span` - akin to `Range`,
-/// but `Copy` since it's not also an iterator.
+/// A copyable half-open range within a source.
+/// Kola's lexer records these offsets in bytes.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Span {
     /// The start offset of the span.
@@ -16,7 +17,7 @@ pub struct Span {
 }
 
 impl Span {
-    /// Creates a new `Span` with the given start and end offsets.
+    /// Create a span from `start` up to `end`. Use `start <= end`.
     #[inline]
     pub fn new(start: usize, end: usize) -> Self {
         Self { start, end }

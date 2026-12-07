@@ -9,13 +9,16 @@ use std::{
 
 use crate::{Loc, Located, SourceManager};
 
+/// Saved lengths of a report's issue and diagnostic lists.
+///
+/// Use it with the report that produced it to discard or extract later messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReportCheckpoint {
     pub issues: usize,
     pub diagnostics: usize,
 }
 
-/// Represents a report containing multiple issues and diagnostics.
+/// Collects source diagnostics and standalone issues for later rendering.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
     pub issues: Vec<Issue>,
@@ -68,9 +71,11 @@ impl Report {
         self.diagnostics.append(&mut other.diagnostics);
     }
 
-    /// Flattens the report into a single diagnostic, combining all issues and diagnostics into one.
-    /// The first diagnostic in the report will be used as the main diagnostic,
-    /// and all other issues and diagnostics will be added as notes and trace elements to it.
+    /// Use the last diagnostic as the primary diagnostic, or return `None` if
+    /// the report contains only issues or is empty.
+    ///
+    /// Replace the primary diagnostic's trace with labels from the earlier
+    /// diagnostics and append the issues as notes. Each list is read newest first.
     pub fn flatten(mut self) -> Option<Diagnostic> {
         let mut diag = self.diagnostics.pop()?;
 
@@ -113,7 +118,7 @@ impl Report {
         self.issues.is_empty() && self.diagnostics.is_empty()
     }
 
-    /// Writes the report to the specified writer.
+    /// Write the issues first, then render the diagnostics using the supplied sources.
     pub fn write(self, mut w: impl Write, cache: &SourceManager) -> io::Result<()> {
         for issue in self.issues {
             issue.write(&mut w)?;
@@ -135,7 +140,7 @@ impl Report {
     }
 }
 
-//// Represents the severity of a diagnostic message.
+/// The severity of a diagnostic or standalone issue.
 #[derive(Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Severity {
     Info,
@@ -163,6 +168,7 @@ pub trait IntoIssue: fmt::Display + Sized {
 
 impl IntoIssue for io::Error {}
 
+/// A report message that can be rendered without a source location.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Issue {
     /// The main issue message.
@@ -300,7 +306,7 @@ impl Diagnostic {
     /// Creates a new error diagnostic.
     ///
     /// # Arguments
-    /// * `span` - The source location the error refers to
+    /// * `loc` - The source location the error refers to
     /// * `message` - The error message
     pub fn error(loc: Loc, message: impl Into<String>) -> Self {
         Self {
@@ -316,7 +322,7 @@ impl Diagnostic {
     /// Creates a new warning diagnostic.
     ///
     /// # Arguments
-    /// * `span` - The source location the warning refers to
+    /// * `loc` - The source location the warning refers to
     /// * `message` - The warning message
     pub fn warn(loc: Loc, message: impl Into<String>) -> Self {
         Self {
@@ -332,7 +338,7 @@ impl Diagnostic {
     /// Creates a new informational diagnostic.
     ///
     /// # Arguments
-    /// * `span` - The source location the info refers to
+    /// * `loc` - The source location the info refers to
     /// * `message` - The informational message
     pub fn info(loc: Loc, message: impl Into<String>) -> Self {
         Self {
@@ -363,7 +369,7 @@ impl Diagnostic {
         self
     }
 
-    /// Adds trace information to the diagnostic and returns self for method chaining.
+    /// Replaces the diagnostic's trace and returns self for method chaining.
     ///
     /// # Arguments
     /// * `trace` - Collection of trace elements with their source spans
@@ -401,10 +407,10 @@ impl Diagnostic {
         self
     }
 
-    /// Adds notes to the diagnostic and returns self for method chaining.
+    /// Replaces the diagnostic's notes and returns self for method chaining.
     ///
     /// # Arguments
-    /// * `notes` - Collection of notes to add
+    /// * `notes` - Collection of notes to set
     pub fn with_notes(mut self, notes: impl IntoIterator<Item = String>) -> Self {
         self.notes = notes.into_iter().collect();
         self

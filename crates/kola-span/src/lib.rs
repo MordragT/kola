@@ -1,9 +1,13 @@
-//! Source positions and related helper functions.
+//! Source locations, source storage, and diagnostic reporting.
 //!
-//! Important concepts in this module include:
+//! [`Span`] is a range within a source and [`Loc`] attaches its source ID.
+//! [`SourceManager`] maps IDs to paths and text through a filesystem. Use
+//! [`SourceManager::from_memory`] for fixtures and editor buffers.
 //!
-//! - the *span*, represented by [`Span`] and related types;
-//! - source code as represented by a [`Source`];
+//! A [`Report`] holds source-attached [`Diagnostic`]s and standalone [`Issue`]s.
+//! Use a [`ReportCheckpoint`] to set aside messages from a speculative operation.
+//! A diagnostic can label locations in more than one source.
+//! Keep the source manager available when rendering a report.
 
 pub mod io;
 

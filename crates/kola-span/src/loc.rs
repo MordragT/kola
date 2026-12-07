@@ -2,11 +2,17 @@ use std::{fmt, ops::Range};
 
 use crate::{Span, source::SourceId};
 
+/// A value paired with its location in a source.
 pub type Located<T> = (T, Loc);
 
+/// A span identified by its source as well as its offsets.
+///
+/// Operations that compare or combine locations require the same source ID.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Loc {
+    /// ID of the source containing the span.
     pub path: SourceId,
+    /// Range of offsets within the source.
     pub span: Span,
 }
 
