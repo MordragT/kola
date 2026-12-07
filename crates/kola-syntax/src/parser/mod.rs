@@ -18,12 +18,20 @@ use kola_tree::prelude::*;
 
 use crate::token::SemanticTokens;
 
+/// The syntax trees, semantic classifications, and recovered problems for one file.
 pub struct ParseOutput {
+    /// Classifications produced by the parser, including any retained after a failure.
     pub tokens: SemanticTokens,
+    /// Trees for the file and its inline modules. Recovered trees can contain error nodes.
     pub tree: Option<SourceTrees>,
+    /// Issues and diagnostics recorded while recovering from syntax errors.
     pub recovered: Report,
 }
 
+/// Parse the module at the start of one file's token stream.
+///
+/// A terminal failure adds a diagnostic to `report` and leaves the output tree
+/// absent. Problems the parser recovered from are returned in [`ParseOutput::recovered`].
 pub fn parse<'t>(input: ParseInput<'t>, report: &mut Report) -> ParseOutput {
     let parser = rules::ModuleCombinator::COMBINATOR;
 
@@ -69,6 +77,7 @@ pub fn parse<'t>(input: ParseInput<'t>, report: &mut Report) -> ParseOutput {
     }
 }
 
+/// A parsed value paired with the storage and classifications produced by its rule.
 pub struct ParseResult<T> {
     pub node: T,
     pub tokens: SemanticTokens,
@@ -78,6 +87,8 @@ pub struct ParseResult<T> {
     pub recovered: Report,
 }
 
+/// Run a supplied grammar rule and retain its tree builder and recovered problems.
+/// A terminal failure returns a diagnostic.
 pub fn try_parse_with<'t, T, P>(
     input: ParseInput<'t>,
     parser: P,

@@ -9,6 +9,7 @@ use crate::token::{CommentT, LiteralT, Token, TokenMap, Tokens};
 /// The file extension for source files.
 pub const EXTENSION: &str = "kl";
 
+/// The entry source ID and the located token streams of the files loaded from it.
 pub struct TokenOutput<'t> {
     pub root_id: SourceId,
     pub token_map: TokenMap<'t>,
@@ -20,8 +21,15 @@ pub struct TokenOutput<'t> {
 /// and pushes imported files onto the worklist. Returns a map of SourceId → Tokens
 /// for all discovered files.
 ///
-/// Import resolution: if file `foo/main.kl` does `import bar`, the imported file
-/// is expected at `foo/bar.kl`.
+/// Imports are relative to a directory named after the importing file's stem.
+/// In `foo/main.kl`, `module bar = import bar` loads `foo/main/bar.kl`.
+///
+/// Lexing problems are appended to `report`, and the collected tokens are
+/// returned even when that report has errors.
+///
+/// # Panics
+///
+/// Panics if the entry file cannot be read.
 pub fn tokenize<'t>(
     source_manager: &'t mut SourceManager,
     root_path: &Utf8Path,
@@ -61,7 +69,8 @@ pub fn tokenize<'t>(
     }
 }
 
-/// Like `tokenize` but returns a Result instead of using a Report.
+/// Lex the entry and its transitive imports as in [`tokenize`].
+/// Return a report if the entry cannot be read or lexing reports problems.
 pub fn try_tokenize<'t>(
     source_manager: &'t mut SourceManager,
     root_path: &Utf8Path,

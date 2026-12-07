@@ -5,12 +5,14 @@ use kola_span::{SourceId, Span};
 use super::{State, state::StateCheckpoint};
 use crate::token::{Token, Tokens};
 
+/// The cursor and parser state needed to resume before a speculative parse.
 #[derive(Debug, Clone, Copy)]
 pub struct ParseCheckpoint {
     pub cursor: usize,
     pub state: StateCheckpoint,
 }
 
+/// One file's token stream and the output accumulated by grammar rules.
 #[derive(Debug)]
 pub struct ParseInput<'t> {
     pub source_id: SourceId,
@@ -20,6 +22,7 @@ pub struct ParseInput<'t> {
 }
 
 impl<'t> ParseInput<'t> {
+    /// Start parsing the file, skipping comment tokens.
     pub fn new(source_id: SourceId, tokens: Tokens<'t>, interner: &'t mut StrInterner) -> Self {
         // TODO: Once doc comments are integrated into the AST, stop filtering
         // CommentT::Doc here and instead handle them in the parser rules so

@@ -7,6 +7,7 @@ use std::fmt;
 use kola_print::prelude::*;
 use kola_span::{Located, SourceId};
 
+/// A formatting context for displaying lexer tokens with their locations.
 pub struct TokenPrinter(pub PrintOptions);
 
 impl<'a> Notate<'a, Tokens<'a>> for TokenPrinter {
@@ -70,6 +71,7 @@ Essentially all the leaf nodes of the SyntaxTree should be incorporated.
 Actually it might be possible to use newtype structs over leave nodes.
 */
 
+/// A literal token with the value read by the lexer.
 #[derive(Debug, Display, Clone, Copy)]
 #[derive_const(PartialEq)]
 pub enum LiteralT<'t> {
@@ -79,6 +81,7 @@ pub enum LiteralT<'t> {
     Str(&'t str),
 }
 
+/// The text of a line or documentation comment.
 #[derive(Debug, Display, Clone, Copy)]
 #[derive_const(PartialEq)]
 pub enum CommentT<'t> {
@@ -86,9 +89,12 @@ pub enum CommentT<'t> {
     Doc(&'t str),
 }
 
+/// Located lexer token streams keyed by source file.
 pub type TokenMap<'t> = IndexMap<SourceId, Tokens<'t>>;
+/// The lexer tokens for one source, in source order.
 pub type Tokens<'t> = Vec<Located<Token<'t>>>;
 
+/// A token read from source text, with identifiers classified by their initial case.
 #[derive(Debug, Display, Clone, Copy)]
 #[derive_const(PartialEq)]
 pub enum Token<'t> {
@@ -106,6 +112,7 @@ pub enum Token<'t> {
     Import(SourceId),
 }
 
+/// A lexer token used as an opening delimiter.
 #[derive(Clone, Copy, Debug)]
 #[derive_const(PartialEq)]
 #[non_exhaustive]
@@ -118,6 +125,7 @@ impl<'t> OpenT<'t> {
     pub const ANGLE: Self = Self(Token::Atom("<"));
 }
 
+/// A lexer token used as a closing delimiter.
 #[derive(Clone, Copy, Debug)]
 #[derive_const(PartialEq)]
 #[non_exhaustive]
@@ -272,6 +280,7 @@ pub enum DelimSide {
     Close,
 }
 
+/// Token classifications emitted by grammar rules, paired with source locations.
 pub type SemanticTokens = Vec<Located<SemanticToken>>;
 
 #[derive(
@@ -309,6 +318,7 @@ pub enum Symbol {
     Unknown,
 }
 
+/// The role a token plays in the parsed syntax, used for editor highlighting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SemanticToken {
     Symbol(Symbol),

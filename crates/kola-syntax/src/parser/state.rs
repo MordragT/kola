@@ -8,6 +8,7 @@ use kola_tree::tree::TotalSpan;
 
 use crate::token::{SemanticToken, SemanticTokens};
 
+/// The output boundaries and module scope saved before trying a grammar branch.
 #[derive(Debug, Clone, Copy)]
 pub struct StateCheckpoint {
     pub tokens: usize,
@@ -19,6 +20,7 @@ pub struct StateCheckpoint {
     pub recovered: ReportCheckpoint,
 }
 
+/// Accumulates trees, semantic classifications, and recovery reports for a file.
 #[derive(Debug)]
 pub struct State<'t> {
     pub tokens: SemanticTokens,
@@ -92,6 +94,7 @@ impl<'t> State<'t> {
         }
     }
 
+    /// Restore the parser's output and module scope, keeping interned strings shared.
     #[inline]
     pub fn reset(&mut self, cp: StateCheckpoint) {
         self.tokens.truncate(cp.tokens);
