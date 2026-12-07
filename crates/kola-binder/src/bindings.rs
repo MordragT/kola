@@ -70,9 +70,9 @@ pub enum BoundModuleExpr {
     /// An inline module literal. It is its own tree.
     Literal(TreeId),
     /// The root of another loaded file. The file may be absent from the program;
-    /// use [`BoundProgram::root`] to find out.
+    /// use [`BoundProgram::root`](crate::BoundProgram::root) to find out.
     Import(SourceId),
-    /// A module name or path. Its head is available via [`BoundProgram::path_head`].
+    /// A module name or path. Its head is available via [`BoundProgram::path_head`](crate::BoundProgram::path_head).
     Path(SourceSite<ModulePath>),
     /// `lhs op rhs`. The merge site identifies the composition.
     Merge {

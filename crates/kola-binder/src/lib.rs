@@ -1,10 +1,12 @@
-//! Lexical binding of parsed Kola modules. Public member reads stay relative
-//! to the receiver in which the resolver later opens the body.
+//! Bind names in parsed Kola modules.
 //!
-//! A resolver can keep a [`BoundProgram`], follow a [`SourceSite`] into its
-//! trees, and read the declarations and references of that same tree. The
-//! driver supplies the entry file ID and retains the source manager and name
-//! interner used to render diagnostics.
+//! [`Binder::bind`] takes the parsed trees and the interner that named their nodes.
+//! The resulting [`BoundProgram`] owns the trees, declaration headers, and bindings
+//! for individual occurrences. [`SourceSite`] pairs a node ID with its owning tree.
+//!
+//! Local and private references retain their lexical addresses. Public members
+//! remain relative to the receiver in which the linker opens the declaration.
+//! [`References`] exposes the typed relations for one tree at a time.
 
 mod bindings;
 #[cfg(feature = "fixture")]
