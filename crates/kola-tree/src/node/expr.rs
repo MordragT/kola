@@ -1,3 +1,9 @@
+//! Expression syntax, from literals and name reads to calls and effect handlers.
+//!
+//! `Expr` is the common entry point for expression IDs. Each variant holds an
+//! ID into the vector for its concrete node type. A qualified read keeps its
+//! written module and field paths for later passes to inspect.
+
 use derive_more::{Display, From};
 use enum_as_inner::EnumAsInner;
 use kola_interner::StrKey;
@@ -424,6 +430,7 @@ impl FieldPath {
     }
 }
 
+/// A written value name with an optional module qualifier and field path.
 #[derive(
     Debug, Notate, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]

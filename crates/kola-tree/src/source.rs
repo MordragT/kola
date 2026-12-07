@@ -5,10 +5,7 @@ use kola_span::{Loc, SourceId};
 
 use crate::tree::Tree;
 
-/// Parser/source-level identity for a module AST.
-///
-/// This is deliberately distinct from the resolver's `ModuleSym`, which
-/// identifies a semantic module instance.
+/// Identifies a module's syntax tree within one source file.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]

@@ -8,6 +8,7 @@ use kola_span::Loc;
 
 use crate::node::*;
 
+/// Read the source metadata paired with each node of kind `K`.
 pub trait TotalSpan<K: 'static, V: 'static> {
     fn get_span(&self, id: Id<K>) -> &V;
 }
@@ -76,6 +77,7 @@ macro_rules! define_tree_and_relations {
     ( $( $Name:ident ),* $(,)? ) => {
         // --- Enums: NodeKind, Node, AnyId ---
 
+        /// Identifies a node's concrete storage type.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(u8)]
         pub enum NodeKind {
@@ -84,6 +86,7 @@ macro_rules! define_tree_and_relations {
             )*
         }
 
+        /// A borrowed syntax node with its concrete type represented by the variant.
         #[derive(Debug, Clone, PartialEq, PartialOrd)]
         pub enum Node<'a> {
             $(
@@ -111,6 +114,8 @@ macro_rules! define_tree_and_relations {
             }
         }
 
+        /// A typed node ID wrapped in an enum for use across node kinds.
+        /// The ID still belongs to the tree that allocated it.
         #[derive(
             Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
             serde::Serialize, serde::Deserialize,
@@ -133,6 +138,9 @@ macro_rules! define_tree_and_relations {
         paste! {
             // --- Tree & Checkpoint ---
 
+            /// One module's syntax nodes, stored in a separate vector per node type.
+            /// Each row pairs its node with metadata of type `M`.
+            /// Child IDs and slice IDs refer to storage in this tree.
             #[derive(Debug, Clone)]
             pub struct Tree<M = Loc> {
                 pub slices: SliceStorage,
@@ -149,6 +157,7 @@ macro_rules! define_tree_and_relations {
                 }
             }
 
+            /// Saved lengths of a tree's node vectors and child ID buffer.
             #[derive(Debug, Clone, Copy)]
             pub struct TreeCheckpoint {
                 pub slices: usize,
@@ -156,6 +165,7 @@ macro_rules! define_tree_and_relations {
             }
 
             impl<M: Clone + 'static> Tree<M> {
+                /// Record the current allocation boundary in each kind of storage.
                 #[inline]
                 pub fn checkpoint(&self) -> TreeCheckpoint {
                     TreeCheckpoint {
@@ -164,6 +174,7 @@ macro_rules! define_tree_and_relations {
                     }
                 }
 
+                /// Discard allocations beyond `cp`. Discard IDs for those allocations too.
                 #[inline]
                 pub fn restore(&mut self, cp: &TreeCheckpoint) {
                     self.slices.restore(cp.slices);

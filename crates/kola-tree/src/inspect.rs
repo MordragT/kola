@@ -6,6 +6,7 @@ pub use kola_relations::id::{Id, IdIter};
 pub use kola_relations::slice::SliceId;
 use kola_relations::{Plan, Presence, Query, SliceRelation, TotalRelation, Traversal, TryCast};
 
+/// Read nodes and their metadata using IDs from their owning tree.
 pub trait IdExt<T: 'static>: Sized {
     fn get<'a, M>(self, tree: &'a Tree<M>) -> &'a T
     where
@@ -70,6 +71,7 @@ impl<T: 'static> IdExt<T> for Id<T> {
     }
 }
 
+/// Read a stored slice of child IDs or follow them to their nodes.
 pub trait SliceIdExt<T: 'static> {
     fn get<'a, M>(self, tree: &'a Tree<M>) -> &'a [Id<T>]
     where

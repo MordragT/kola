@@ -1,3 +1,9 @@
+//! Written type expressions and their quantifiers.
+//!
+//! `TypeExpr` references a concrete type expression node. `TypeScheme` pairs
+//! a type expression with an optional `forall` binder, whose entries carry
+//! a variable and its optional kind annotation.
+
 use derive_more::From;
 use enum_as_inner::EnumAsInner;
 use kola_interner::StrKey;
@@ -40,6 +46,7 @@ pub struct CompType {
 #[notate(with = TreePrinter<'a>, color = "red")]
 pub struct TypeError;
 
+/// A written type name with an optional module qualifier.
 #[derive(
     Debug, Notate, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]

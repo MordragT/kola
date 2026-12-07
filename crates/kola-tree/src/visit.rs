@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 use crate::{inspect::IdExt, node, tree::Tree};
 use kola_relations::{Id, SliceRelation, TotalRelation};
 
+/// Dispatch a typed node ID to the corresponding visitor hook.
 pub trait Visitable<M> {
     fn visit_by<V>(&self, visitor: &mut V, tree: &Tree<M>) -> ControlFlow<V::BreakValue>
     where
@@ -103,6 +104,11 @@ impl_visitable!(
     ModuleExpr,
 );
 
+/// Walk syntax within one tree, with hooks for each node type.
+///
+/// The default hooks recurse into a node's children. `ControlFlow::Break`
+/// stops traversal. An inline module reference visits its module key. Use the
+/// file's [`SourceTrees`](crate::source::SourceTrees) to visit the child tree.
 pub trait Visitor<M: 'static> {
     type BreakValue;
 

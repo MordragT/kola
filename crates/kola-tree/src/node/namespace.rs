@@ -1,3 +1,8 @@
+//! Interned names for the module, kind, type, and value namespaces.
+//!
+//! `Name<N>` pairs a string key with a namespace in its type. `AnyName` keeps
+//! the namespace as an enum variant when a caller handles several kinds of names.
+
 use derive_more::{Display, From};
 use enum_as_inner::EnumAsInner;
 use serde::{Deserialize, Serialize};

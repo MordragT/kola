@@ -10,10 +10,12 @@ use crate::{
     tree::{TotalSpan, Tree},
 };
 
+/// Augment a node's printed notation using data keyed by its syntax ID.
 pub trait Decorator<'a> {
     fn decorate(&self, notation: Notation<'a>, with: AnyId, arena: &'a Bump) -> Notation<'a>;
 }
 
+/// Up to four decorators, applied in the order they were registered.
 #[derive(Clone, Copy)]
 pub struct Decorators<'a>([Option<&'a dyn Decorator<'a>>; 4]);
 
@@ -22,6 +24,11 @@ impl<'a> Decorators<'a> {
         Self([None; 4])
     }
 
+    /// Append a decorator to the sequence.
+    ///
+    /// # Panics
+    ///
+    /// Panics when all four slots are in use.
     pub fn with(mut self, decorator: &'a impl Decorator<'a>) -> Self {
         for slot in &mut self.0 {
             if slot.is_none() {
@@ -42,6 +49,7 @@ impl<'a> Decorator<'a> for Decorators<'a> {
     }
 }
 
+/// Formats nodes from one tree, with optional source spans and decorations.
 pub struct TreePrinter<'a, M = Loc> {
     pub tree: &'a Tree<M>,
     pub interner: &'a StrInterner,

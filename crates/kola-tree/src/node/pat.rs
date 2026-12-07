@@ -1,3 +1,8 @@
+//! Pattern syntax for matching values and introducing bindings.
+//!
+//! `Pat` selects the concrete pattern form through a typed ID. List, record,
+//! and variant patterns can refer to child patterns in the same tree.
+
 use derive_more::From;
 use enum_as_inner::EnumAsInner;
 use kola_interner::StrKey;

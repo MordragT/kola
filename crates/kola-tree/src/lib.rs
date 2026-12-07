@@ -1,3 +1,13 @@
+//! Kola syntax nodes, source trees, and typed traversal.
+//!
+//! [`tree::Tree`] stores one tree's nodes and their source locations. Typed IDs
+//! are local to that tree. [`source::SourceTrees`] groups a file's module trees
+//! and records their lexical parent links.
+//!
+//! Use typed relation queries for inspection and [`visit::Visitor`] for traversal.
+//! [`print::TreePrinter`] accepts decorators so the compiler can display bindings,
+//! resolved targets, or inferred types alongside the original syntax.
+
 pub mod inspect;
 pub mod node;
 pub mod print;

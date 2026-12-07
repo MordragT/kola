@@ -1,3 +1,9 @@
+//! Module bodies, declarations, and module expressions.
+//!
+//! A `ModuleBody` lists declaration IDs. A module declaration points to a
+//! `ModuleExpr`, which can describe an inline body, import, path, or composition.
+//! An inline body uses a `ModuleRef` to reach its separate tree within the file.
+
 use derive_more::From;
 use enum_as_inner::EnumAsInner;
 use kola_interner::PathKey;
@@ -169,6 +175,7 @@ impl ModuleBind {
     }
 }
 
+/// References an inline module's tree by its key in the same source file.
 #[derive(
     Debug, From, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -222,13 +229,14 @@ impl<'a> Notate<'a, ModuleExpr> for TreePrinter<'a> {
 #[notate(with = TreePrinter<'a>, color = "red")]
 pub struct ModuleError;
 
-// TODO rename to ModuleBody ?
+/// A module's declaration IDs in source order.
 #[derive(
     Debug, Notate, From, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 #[notate(with = TreePrinter<'a>, color = "green")]
 pub struct ModuleBody(pub SliceId<Bind>);
 
+/// The written segments of a module path, stored as name IDs.
 #[derive(
     Debug, Notate, From, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
