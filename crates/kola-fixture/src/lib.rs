@@ -1,4 +1,12 @@
 //! Shared inputs and results for in-memory compiler fixtures.
+//!
+//! [`Project`] describes an entry file and its companion sources. Each compiler
+//! pass owns its fixture entry point behind its `fixture` feature, from
+//! `kola_syntax::fixture::parse_project` to `kola_machine::fixture::run_project`.
+//!
+//! A [`ProjectRun`] keeps one report per pass that ran, along with the source
+//! and name tables. [`Outcome::Stopped`] can contain partial output for inspection.
+//! Only [`Outcome::Ready`] supplies input to the next pass.
 
 use std::iter::once;
 
@@ -23,7 +31,10 @@ impl<'a> Project<'a> {
         }
     }
 
-    /// Supply additional files at the paths used by import resolution.
+    /// Supply companion files as `(path, source)` pairs.
+    ///
+    /// Use the paths import resolution looks up. For example, `import lib` in
+    /// `test.kl` looks up `test/lib.kl`.
     pub fn with_imports(mut self, imports: &'a [(&'a str, &'a str)]) -> Self {
         self.imports = imports;
         self
@@ -82,6 +93,9 @@ impl ProjectContext {
     }
 
     /// Return the report if this pass ran.
+    ///
+    /// `Some` with an empty report means the pass ran without diagnostics.
+    /// `None` means the pass did not run.
     pub fn report(&self, pass: Pass) -> Option<&Report> {
         self.reports
             .iter()
@@ -104,6 +118,10 @@ pub struct ProjectRun<T> {
 
 impl<T> ProjectRun<T> {
     /// Run the next pass when the previous artifact is ready, preserving the report history.
+    ///
+    /// If the run has already stopped, return `Outcome::Stopped { partial: None }`
+    /// with the existing context. Inspect partial output on the result of the pass
+    /// that produced it.
     pub fn then<U>(
         self,
         pass: Pass,
@@ -126,6 +144,10 @@ impl<T> ProjectRun<T> {
     }
 
     /// Require a usable artifact and return it with its project context.
+    ///
+    /// # Panics
+    ///
+    /// Panics with `message` and the accumulated reports if the run stopped.
     #[track_caller]
     pub fn expect(self, message: &str) -> (T, ProjectContext) {
         match self.outcome {
