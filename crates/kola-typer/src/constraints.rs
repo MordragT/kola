@@ -14,6 +14,7 @@ use crate::{
     unify::Unifiable,
 };
 
+/// Selects which type-level record merge to apply to the operands.
 #[derive(Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MergeKind {
     Left,
@@ -21,22 +22,27 @@ pub enum MergeKind {
     Deep,
 }
 
+/// A requirement emitted during inference, with a source location when applicable.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Constraint {
+    /// Carry class requirements from a scheme variable to its fresh instance.
     Inst {
         from: TypeVar, // the variable from the scheme
         to: TypeVar,   // the fresh variable created
     },
+    /// Require a type to support a type class.
     Class {
         expected: TypeClass,
         actual: MonoType,
         span: Loc,
     },
+    /// Require two types to agree under unification.
     Equal {
         expected: MonoType,
         actual: MonoType,
         span: Loc,
     },
+    /// Determine the result type of a record merge.
     Merge {
         result: TypeVar,
         lhs: MonoType,
@@ -46,6 +52,7 @@ pub enum Constraint {
     },
 }
 
+/// Constraints accumulated in the order they were generated.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Constraints(Vec<Constraint>);
 
@@ -95,24 +102,21 @@ impl Constraints {
         self.0.push(c);
     }
 
-    /// Solves type and kind constraints in the order they were generated during inference.
+    /// Solve constraints in the order they were generated during inference.
+    /// Each constraint sees the substitutions learned from earlier constraints.
+    /// A failure carries the source location of the constraint that introduced
+    /// the requirement, such as the operator that required an addable type.
     ///
-    /// This mixed approach is preferred over separating unification and kind checking because:
-    /// 1. **Preserves logical flow**: Constraints are solved in the same order as type inference,
-    ///    maintaining the semantic relationship between type construction and validation
-    /// 2. **Fail-fast**: Kind violations are caught immediately when the relevant substitution
-    ///    becomes available, rather than deferring all kind checks to the end
-    /// 3. **Better error locality**: Errors are reported at the point where the constraint
-    ///    was actually generated, making debugging easier
-    /// 4. **Theoretical soundness**: Matches constraint satisfaction solving where constraints
-    ///    interact and should be resolved incrementally rather than in isolated phases
+    /// Unification applies current substitutions before attempting a new binding.
+    /// This resolves variables already bound and avoids assigning them conflicting
+    /// types. Kind mismatches can be caught at the equality that exposes them.
+    /// For example, a row variable must resolve to a type of kind `Row`.
     ///
-    /// For row polymorphism, this ensures that row variable bindings are validated against
-    /// their Kind::Record constraints as soon as the unification occurs.
-    ///
-    /// **Important**: The unification algorithm applies current substitutions before binding
-    /// new variables, ensuring that already-bound variables are properly resolved and
-    /// preventing conflicting bindings to the same variable.
+    /// After processing the constraints, revisit deferred class requirements
+    /// for variables that now have substitutions. Check a concrete result
+    /// immediately, or carry the requirement forward to another variable. Keep
+    /// the original source location in either case so a later failure can still
+    /// point to the operation that required the class.
     pub fn solve(
         self,
         s: &mut Substitution,

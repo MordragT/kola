@@ -3,6 +3,7 @@ use kola_tree::prelude::*;
 use kola_types::types;
 
 /// Type annotations produced by the type checker.
+/// Look up annotations using IDs from the definition's source tree.
 #[derive(Debug, Clone, Default, RelationStorage, Merge, Substitutable)]
 pub struct TypedNodes {
     #[relation]
@@ -137,6 +138,7 @@ impl TypedNodes {
         PartialRelationSet::<T, V>::set(self, id, value)
     }
 
+    /// Borrow an annotation. Panics if the annotation is absent.
     #[inline]
     #[track_caller]
     pub fn get_unchecked<T: 'static, V: 'static>(&self, id: Id<T>) -> &V
@@ -146,6 +148,7 @@ impl TypedNodes {
         self.get_opt(id).expect("typed metadata missing")
     }
 
+    /// Borrow an annotation mutably. Panics if the annotation is absent.
     #[inline]
     #[track_caller]
     pub fn get_unchecked_mut<T: 'static, V: 'static>(&mut self, id: Id<T>) -> &mut V

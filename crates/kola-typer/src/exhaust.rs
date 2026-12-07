@@ -2,6 +2,7 @@
 //!
 //! This module implements exhaustiveness checking for pattern matching in case expressions.
 //! The algorithm determines whether a set of patterns covers all possible values of a given type.
+//! This runs after constraint solving and uses the solved type of the case's input.
 //!
 //! ## Algorithm Overview
 //!

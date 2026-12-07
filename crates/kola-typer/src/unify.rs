@@ -7,15 +7,20 @@ use kola_types::{
 
 use crate::error::{TypeError, TypeErrors};
 
-/// Principal Type: Most general type that can be inferred for a given expression
-/// Unify algorithm in J performs mutation, in W it does not.
-/// Builds up constraints (Substitutions) within the context so that lhs and rhs unify.
-/// Most general unifier, builds up a substitution S such that S(lhs) is congruent to S(rhs).
+/// Solve type equalities by accumulating variable bindings in a substitution.
+///
+/// A unifier `S` makes `S(lhs)` and `S(rhs)` agree. Any other solution can
+/// be obtained by further substitution from a most general unifier. This
+/// property supports inference of a principal type, the most general type
+/// for an expression.
+///
+/// The mutable substitution follows the style of Algorithm J. Algorithm W
+/// passes substitutions as explicit results. See Milner's
+/// [A Theory of Type Polymorphism in Programming](https://www.pure.ed.ac.uk/ws/portalfiles/portal/15143545/1_s2.0_0022000078900144_main.pdf).
 pub trait Unifiable<Rhs = Self> {
-    /// Performs unification on the type with another type.
-    /// If successful, results in a solution to the unification problem,
-    /// in the form of a substitution. If there is no solution to the
-    /// unification problem then unification fails and an error is reported.
+    /// Unify with `rhs` using the bindings already in `s` and add new bindings
+    /// as they are found. Return the collected type errors on failure. `s` may
+    /// contain bindings from steps that succeeded before a failure.
     fn try_unify(&self, rhs: &Rhs, s: &mut Substitution) -> Result<(), TypeErrors>;
 }
 

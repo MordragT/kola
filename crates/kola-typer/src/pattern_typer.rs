@@ -6,6 +6,7 @@ use kola_types::types::{Label, LabeledType, MonoType, Row};
 
 use crate::{constraints::Constraints, env::LocalTypeEnv};
 
+/// Constrains a pattern against its input type and records its local bindings.
 pub struct PatternTyper<'a> {
     env: &'a mut LocalTypeEnv,
     cons: &'a mut Constraints,
@@ -50,7 +51,7 @@ impl<'a> Visitor<Loc> for PatternTyper<'a> {
     }
 
     /// **Wildcard Pattern:**
-    /// ```ignore
+    /// ```text
     /// α fresh
     /// -----------------------
     /// ∆;Γ ⊢ _ ⇒ α ⊣ Γ
@@ -68,7 +69,7 @@ impl<'a> Visitor<Loc> for PatternTyper<'a> {
     }
 
     /// **Literal Patterns:**
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ 42 ⇒ Num ⊣ Γ
     /// ∆;Γ ⊢ true ⇒ Bool ⊣ Γ
     /// ∆;Γ ⊢ () ⇒ Unit ⊣ Γ
@@ -98,7 +99,7 @@ impl<'a> Visitor<Loc> for PatternTyper<'a> {
     }
 
     /// **Bind Pattern:**
-    /// ```ignore
+    /// ```text
     /// α fresh
     /// -----------------------
     /// ∆;Γ ⊢ x ⇒ α ⊣ Γ[x : α]
@@ -123,14 +124,14 @@ impl<'a> Visitor<Loc> for PatternTyper<'a> {
     }
 
     /// **List Patterns:**
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ p₁ ⇒ τ ⊣ Γ₁    ∆;Γ₁ ⊢ p₂ ⇒ τ ⊣ Γ₂    ...    ∆;Γₙ₋₁ ⊢ pₙ ⇒ τ ⊣ Γₙ
     /// -----------------------
     /// ∆;Γ ⊢ [p₁, p₂, ..., pₙ] ⇒ List τ ⊣ Γₙ
     /// ```
     ///
     /// **List Spread Patterns:**
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ p₁ ⇒ τ ⊣ Γ₁    ∆;Γ₁ ⊢ p₂ ⇒ τ ⊣ Γ₂    ...    ∆;Γₙ₋₁ ⊢ pₙ ⇒ τ ⊣ Γₙ
     /// -----------------------
     /// ∆;Γ ⊢ [p₁, p₂, ..., pₙ, ...x] ⇒ List τ ⊣ Γₙ[x : List τ]
@@ -224,7 +225,7 @@ impl<'a> Visitor<Loc> for PatternTyper<'a> {
     }
 
     /// **Variant Patterns:**
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ p₁ ⇒ τ₁ ⊣ Γ₁    ∆;Γ₁ ⊢ p₂ ⇒ τ₂ ⊣ Γ₂    ...    ρ fresh
     /// -----------------------
     /// ∆;Γ ⊢ < l₁ : p₁, l₂ : p₂, ... > ⇒ < l₁ : τ₁, l₂ : τ₂, ... | ρ > ⊣ Γₙ

@@ -32,6 +32,7 @@ use crate::{
 // Generalization
 // Γ'(τ) quantifies all monotype variables not bound in Γ
 
+/// Visits one declaration or syntax subtree to collect types and constraints.
 pub struct Typer<'a, N> {
     root_id: Id<N>,
     spans: &'a Tree,
@@ -81,6 +82,8 @@ impl<'a, N> Typer<'a, N> {
         }
     }
 
+    /// Return the inferred annotations and case IDs for later coverage checks.
+    /// On failure, add the diagnostic to `report` and return `None`.
     pub fn run(
         mut self,
         tree: &Tree,
@@ -196,7 +199,7 @@ where
 
     /// Rule for Type Binding
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ ty : poly_t
     /// -----------------------
     /// ∆;Γ ⊢ type name = ty : poly_t
@@ -287,7 +290,7 @@ where
 
     /// Rule for Polymorphic Type with Type Variables
     ///
-    /// ```ignore
+    /// ```text
     /// type_vars = [α₁, ..., αₙ]
     /// ∆, α₁, ..., αₙ; Γ, α₁ : *, ..., αₙ : * ⊢ ty_expr : mono_t
     /// -----------------------
@@ -361,21 +364,21 @@ where
     /// Rule for Type Path Resolution
     ///
     /// Module-qualified Path:
-    /// ```ignore
+    /// ```text
     /// module : σ ∈ Γ   type_name : τ ∈ module
     /// -----------------------
     /// ∆;Γ ⊢ module.type_name : τ
     /// ```
     ///
     /// Local Type Variable:
-    /// ```ignore
+    /// ```text
     /// type_name : τ ∈ Γ
     /// -----------------------
     /// ∆;Γ ⊢ type_name : τ
     /// ```
     ///
     /// Builtin Type:
-    /// ```ignore
+    /// ```text
     /// type_name ∈ {Bool, Char, Num, Str}
     /// -----------------------
     /// ∆;Γ ⊢ type_name : from_builtin(type_name)
@@ -446,7 +449,7 @@ where
 
     /// Rule for Function Type
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ input : input_t
     /// ∆;Γ ⊢ output : output_t
     /// -----------------------
@@ -482,7 +485,7 @@ where
 
     /// Rule for Type Application
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ constructor : PolyType { vars: [α₁, ..., αₙ], ty: constructor_t }
     /// ∆;Γ ⊢ arg : arg_t
     /// n ≥ 1
@@ -537,7 +540,7 @@ where
     /// Rule for Record Type
     ///
     /// With extension:
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ field₁ : head_t₁
     /// ...
     /// ∆;Γ ⊢ fieldₙ : head_tₙ
@@ -547,7 +550,7 @@ where
     /// ```
     ///
     /// Without extension:
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ field₁ : head_t₁
     /// ...
     /// ∆;Γ ⊢ fieldₙ : head_tₙ
@@ -633,7 +636,7 @@ where
 
     /// Rule for Record Field Type
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ ty : value_t
     /// head_t = ("label" : value_t)
     /// -----------------------
@@ -670,7 +673,7 @@ where
     /// Rule for Variant Type
     ///
     /// With extension:
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ case₁ : head_t₁
     /// ...
     /// ∆;Γ ⊢ caseₙ : head_tₙ
@@ -680,7 +683,7 @@ where
     /// ```
     ///
     /// Without extension:
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ case₁ : head_t₁
     /// ...
     /// ∆;Γ ⊢ caseₙ : head_tₙ
@@ -735,7 +738,7 @@ where
     /// Rule for Variant Case Type
     ///
     /// With payload:
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ ty : value_t
     /// head_t = ("label" : value_t)
     /// -----------------------
@@ -743,7 +746,7 @@ where
     /// ```
     ///
     /// Without payload:
-    /// ```ignore
+    /// ```text
     /// head_t = ("label" : Unit)
     /// -----------------------
     /// ∆;Γ ⊢ label : head_t
@@ -849,7 +852,7 @@ where
 
     /// Rule for Literal Expressions
     ///
-    /// ```ignore
+    /// ```text
     /// -----------------------
     /// ∆;Γ ⊢ literal : literal_type
     /// ```
@@ -878,7 +881,7 @@ where
 
     /// Rule for List Expression
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ e0 : element_t
     /// ∆;Γ ⊢ e1 : element_t
     /// ...
@@ -923,7 +926,7 @@ where
     /// Rule for Record Selection and Variable Lookup
     ///
     /// Record Selection:
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ record : record_t
     /// value_t = newvar()
     /// tail_t = newvar()
@@ -934,7 +937,7 @@ where
     /// ```
     ///
     /// Variable Lookup:
-    /// ```ignore
+    /// ```text
     /// x : σ ∈ Γ   base_t = inst(σ)
     /// -----------------------
     /// ∆;Γ ⊢ x : base_t
@@ -1003,7 +1006,7 @@ where
 
     /// Rule for Record Field
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ value : value_t
     /// head_t = ("label" : value_t)
     /// -----------------------
@@ -1045,7 +1048,7 @@ where
 
     /// Rule for Record Expression
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ v0 : t0
     /// head_t0 = ("l0" : t0)
     /// ...
@@ -1076,7 +1079,7 @@ where
 
     /// Rule for Record Extension of `source` with a new field `label` and value `value`
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ value : value_t
     /// ∆;Γ ⊢ source : source_t where source_t is of kind Record
     /// head_t = ("label" : value_t)
@@ -1164,7 +1167,7 @@ where
 
     /// Rule for Record Restriction of `source` with label `field`
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ source : source_t
     /// value_t = newvar()
     /// tail_t = newvar()
@@ -1291,7 +1294,7 @@ where
 
     /// Rule for Record Update of `source` with label `field` and value `value`
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ source : source_t
     /// tail_t = newvar()
     /// old_value_t = newvar()
@@ -1453,7 +1456,7 @@ where
 
     /// Rule for Unary Expression (Application of unary operator)
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ op : op_t
     /// ∆;Γ ⊢ operand : operand_t
     /// result_t = newvar()
@@ -1548,7 +1551,7 @@ where
 
     /// Rule for Binary Expression (Application of binary operator)
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ op : op_t
     /// ∆;Γ ⊢ left : left_t
     /// ∆;Γ ⊢ right : right_t
@@ -1640,7 +1643,7 @@ where
 
     /// Rule for Case Expression (Pattern Matching)
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ source : source_t
     /// ∆;Γ ⊢ pattern₁ ⇒ source_t ⊣ Γ₁    Γ₁ ⊢ expr₁ : result_t
     /// ∆;Γ ⊢ pattern₂ ⇒ source_t ⊣ Γ₂    Γ₂ ⊢ expr₂ : result_t
@@ -1729,7 +1732,7 @@ where
 
     /// Rule for If Expression
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ predicate : predicate_t
     /// ∆;Γ ⊢ then : then_t
     /// ∆;Γ ⊢ or : or_t
@@ -1770,7 +1773,7 @@ where
 
     /// Rule for Lambda Expression
     ///
-    /// ```ignore
+    /// ```text
     /// param_t = newvar()
     /// ∆;Γ, param : param_t ⊢ body : body_t
     /// -----------------------
@@ -1822,7 +1825,7 @@ where
 
     /// Rule for Function Application
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ func : func_t
     /// ∆;Γ ⊢ arg : arg_t
     /// result_t = newvar()
@@ -1858,7 +1861,7 @@ where
 
     /// Rule for Handler Clause
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ param : α (fresh)
     /// ∆;Γ, param:α ⊢ body : β ~ ε_body (fresh β, fresh ε_body)
     /// clause_t = label : (α → β) with effect ε_body
@@ -1899,7 +1902,7 @@ where
 
     /// Rule for Handle Expression
     ///
-    /// ```ignore
+    /// ```text
     /// ∆;Γ ⊢ source : A ~ ε_source
     /// ∆;Γ ⊢ clause_i : (label_i : α_i → β_i)   for each clause i
     ///

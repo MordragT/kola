@@ -4,6 +4,7 @@ use owo_colors::OwoColorize;
 
 use crate::nodes::TypedNodes;
 
+/// Adds inferred type annotations to a printed syntax tree.
 #[derive(Debug, Clone)]
 pub struct TypeDecorator<'a>(pub &'a TypedNodes);
 

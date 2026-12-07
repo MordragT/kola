@@ -1,21 +1,17 @@
-//! # Constraint-Based Type Inference
+//! Infer types and validate value contracts in linked Kola programs.
 //!
-//! This crate implements a constraint-based Hindley-Milner type system with:
-//! - **Immediate generalization**: Top-level bindings generalized immediately after constraint solving
-//! - **Incremental processing**: Each binding fully processed before proceeding to the next
-//! - **Monomorphic let-bindings**: Local let-binds are not generalized for simplicity
-//! - **Row polymorphism**: Extensible records with proper constraint handling
-//! - **Module-aware inference**: Types resolved respecting module boundaries
+//! [`driver::type_check`] consumes the linker's dependency order and prepared
+//! reads. It checks type aliases, interprets retained monomorphic contracts,
+//! then checks value bodies and verifies that their provisions satisfy those
+//! contracts.
 //!
-//! ## Algorithm Overview
-//! 1. **Per-binding constraint generation and solving**: Each bind generates and solves constraints immediately
-//! 2. **Immediate generalization**: Generalize each binding as soon as it's processed
-//! 3. **Incremental type environment**: Generalized types immediately available to subsequent bindings
-//! 4. **Cross-module consistency**: Polymorphic types available both within and across modules
-
-//! Algorithm W with addition in Polymoprhic Type System for Extensible Records
-//! https://github.com/miguel-nascimento/algorithm-j-rs/
-//! https://github.com/nwoeanhinnogaehr/algorithmw-rust/
+//! Top-level value bindings generalize after constraint solving. Local
+//! `let` bindings are monomorphic.
+//!
+//! One written declaration can be checked in several receivers. Query
+//! [`driver::TypedProgram`] with the contextual definition to obtain its scheme
+//! or node annotations. Consult the report to determine whether the returned
+//! results are complete.
 
 pub mod constraints;
 pub mod driver;
