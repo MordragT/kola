@@ -1,7 +1,15 @@
+//! Connect Zed's Kola language support to the Kola language server.
+//!
+//! [`KolaExtension`] locates `kola-ls` on the worktree path or through
+//! `KOLA_LANGUAGE_SERVER`. It can also fetch a release binary and launch it with
+//! the worktree's configured arguments. The extension manifest and language
+//! configuration register Kola with Zed. The server supplies semantic highlighting.
+
 use std::fs;
 
 use zed_extension_api as zed;
 
+/// Zed's entry point for locating and launching `kola-ls` in a worktree.
 pub struct KolaExtension {}
 
 impl zed::Extension for KolaExtension {
