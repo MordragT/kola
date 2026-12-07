@@ -2,11 +2,13 @@ use camino::Utf8PathBuf;
 use kola_span::{Report, Source};
 use tower_lsp_server::ls_types as ls;
 
+/// Decode a file URI whose path can be represented as UTF-8.
 pub fn uri_to_path(uri: &ls::Uri) -> Option<Utf8PathBuf> {
     uri.to_file_path()
         .and_then(|path| Utf8PathBuf::from_path_buf(path.into_owned()).ok())
 }
 
+/// Convert primary diagnostic spans to LSP ranges using the supplied source buffer.
 pub fn report_to_diags(report: Report, source: &Source) -> Vec<ls::Diagnostic> {
     report
         .diagnostics

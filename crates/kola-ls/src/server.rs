@@ -9,10 +9,13 @@ use tower_lsp_server::{Client, LanguageServer, jsonrpc, ls_types::*};
 
 use crate::handlers;
 
+/// Serves editor requests using source buffers and parse output keyed by file path.
 pub struct Server {
     pub client: Client,
     pub interner: RwLock<PathInterner>,
+    /// Editor text used to translate byte spans to LSP positions.
     pub sources: DashMap<Utf8PathBuf, Source>,
+    /// Parse output that supplies classifications for semantic highlighting.
     pub outputs: DashMap<Utf8PathBuf, ParseOutput>,
 }
 

@@ -5,6 +5,7 @@ use tower_lsp_server::ls_types as ls;
 
 use crate::{server::Server, utils};
 
+/// Analyze a full editor buffer and publish diagnostics with its document version.
 async fn on_enter(server: &Server, uri: ls::Uri, version: i32, text: String) {
     let Some(path) = utils::uri_to_path(&uri) else {
         server
@@ -15,15 +16,15 @@ async fn on_enter(server: &Server, uri: ls::Uri, version: i32, text: String) {
     };
 
     // `Source` is `ariadne::Source<&'static str>`, so the document text has to
-    // outlive the request. The LSP session is the effective lifetime here.
+    // outlive the request. The leaked buffer remains for the process lifetime.
     let text: &'static str = Box::leak(text.into_boxed_str());
     let source = Source::from(text);
 
     // Lexing and parsing are synchronous, and `SourceManager` is not `Send`, so
     // the whole compile step is scoped to drop before any `.await`.
     let (report, parse_output) = {
-        // Tokenizing resolves imports through the filesystem, and the document
-        // may not be on disk yet, so serve it from an in-memory filesystem.
+        // Tokenizing resolves imports through the source manager's filesystem.
+        // This filesystem contains only the submitted buffer, which may be unsaved.
         let mut source_manager = SourceManager::from_memory([(path.as_path(), text)]);
         let mut interner = StrInterner::default();
         let mut report = Report::new();

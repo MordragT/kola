@@ -4,6 +4,7 @@ use tower_lsp_server::ls_types as ls;
 
 use crate::{server::Server, utils};
 
+/// Token types advertised to the editor, indexed by `SemanticTokenKind` discriminants.
 pub const LEGEND: &[ls::SemanticTokenType] = &[
     ls::SemanticTokenType::KEYWORD,
     ls::SemanticTokenType::STRING,
@@ -18,6 +19,7 @@ pub const LEGEND: &[ls::SemanticTokenType] = &[
     ls::SemanticTokenType::TYPE_PARAMETER,
 ];
 
+/// Kola token classifications encoded as indexes into [`LEGEND`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum SemanticTokenKind {
@@ -67,6 +69,7 @@ impl SemanticTokenKind {
     }
 }
 
+/// Encode parser tokens in source order as UTF-16 lengths and position deltas.
 fn to_lsp_tokens(tokens: &[Located<SemanticToken>], source: &Source) -> Vec<ls::SemanticToken> {
     let mut tokens = tokens
         .into_iter()
