@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, IterParser, Parser},
 };
 
+/// Parses repeated items within count bounds, stopping at a mismatch once the minimum is met.
 pub struct Repeated<P, O> {
     pub(super) _marker: PhantomData<O>,
     pub(super) parser: P,

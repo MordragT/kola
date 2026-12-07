@@ -7,6 +7,7 @@ use crate::{
     skip::Skip,
 };
 
+/// Recovers from a [`Failure::Throw`] by skipping input and giving its diagnostics to a fallback.
 #[derive(Clone, Copy)]
 pub struct Catch<P, S, F> {
     pub(super) parser: P,

@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, Parser},
 };
 
+/// Records a mismatch in the report and commits the failure as [`Failure::Throw`].
 #[derive(Clone, Copy)]
 pub struct Throw<P> {
     pub(super) parser: P,

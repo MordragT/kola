@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, Parser},
 };
 
+/// Parses an opening delimiter, a value, and a closing delimiter, returning the value.
 pub struct DelimitedBy<P, P1, P2, O1, O2> {
     pub(super) _marker: PhantomData<(O1, O2)>,
     pub(super) parser: P,

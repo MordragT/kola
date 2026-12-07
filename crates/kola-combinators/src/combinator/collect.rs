@@ -9,6 +9,7 @@ use crate::{
 
 use super::{SplitHead, SplitTail};
 
+/// Collects the items of an [`IterParser`] into a [`Collection`].
 pub struct Collect<IP, O, C> {
     pub(super) _marker: PhantomData<(O, C)>,
     pub(super) iter: IP,

@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, IterParser, Parser},
 };
 
+/// Parses a sequence and a final value, then folds from right to left starting with that value.
 pub struct Foldr<P, IP, F, O1> {
     pub(super) _marker: PhantomData<O1>,
     pub(super) init: P,
@@ -61,7 +62,7 @@ where
     }
 }
 
-// FoldrWith: same but closure gets &mut I
+/// Like [`Foldr`], with the location of the whole parse and the input passed to each fold step.
 pub struct FoldrWith<P, IP, F, O1> {
     pub(super) _marker: PhantomData<O1>,
     pub(super) init: P,

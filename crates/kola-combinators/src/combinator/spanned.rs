@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, Parser},
 };
 
+/// Pairs a successfully parsed value with its source location.
 #[derive(Clone, Copy)]
 pub struct Spanned<P> {
     pub(super) parser: P,

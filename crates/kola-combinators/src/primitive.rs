@@ -7,11 +7,13 @@ use crate::{
     parser::{Failure, Parser},
 };
 
+/// Supplies a parser to [`lazy`] for deferred invocation in recursive grammars.
 pub const trait Lazy<I: Input, O: Debug> {
     type Combinator: Combinator<I, O>;
     const COMBINATOR: Self::Combinator;
 }
 
+/// A parser backed by a function pointer, which hides the underlying parser type.
 pub struct OpaqueFn<I, O> {
     f: fn(&mut I, &mut Report) -> Result<O, Failure>,
 }
@@ -63,6 +65,7 @@ where
     }
 }
 
+/// Consumes any single token and returns its location.
 #[derive(Clone, Copy)]
 pub struct Any {}
 
@@ -87,6 +90,7 @@ pub const fn any() -> Any {
     Any {}
 }
 
+/// Consumes a specific token and returns its location.
 pub struct Just<I: Input> {
     expected: I::Token,
 }
@@ -133,11 +137,13 @@ pub const fn just<I: Input>(expected: I::Token) -> Just<I> {
     Just { expected }
 }
 
+/// Tries a tuple of alternatives in order, backtracking on a mismatch.
 #[derive(Clone, Copy)]
 pub struct Choice<T> {
     parsers: T,
 }
 
+/// Runs a tuple of parsers in order and returns their results as a tuple.
 #[derive(Clone, Copy)]
 pub struct Group<T> {
     parser: T,
@@ -269,6 +275,7 @@ pub const fn group<T>(parser: T) -> Group<T> {
     Group { parser }
 }
 
+/// Maps the next token to a value, consuming the token only when the mapping succeeds.
 #[derive(Clone, Copy)]
 pub struct Select<F>(pub F);
 

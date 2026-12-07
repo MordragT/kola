@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, Parser},
 };
 
+/// Runs a parser exactly `N` times and returns its results in an array.
 #[derive(Clone, Copy)]
 pub struct Many<const N: usize, P> {
     pub(super) parser: P,

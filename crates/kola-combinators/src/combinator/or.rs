@@ -7,6 +7,7 @@ use crate::{
     skip::Skip,
 };
 
+/// Retries from the original input position with a second parser on [`Failure::Abort`].
 pub struct Or<P1, P2, O> {
     pub(super) _marker: PhantomData<O>,
     pub(super) first: P1,
@@ -67,6 +68,7 @@ where
     }
 }
 
+/// Parses an optional value, rewinding on [`Failure::Abort`] and returning `None`.
 #[derive(Clone, Copy)]
 pub struct OrNot<P> {
     pub(super) parser: P,
@@ -95,6 +97,7 @@ where
     }
 }
 
+/// Skips from the current position and returns a fallback on [`Failure::Abort`].
 #[derive(Clone, Copy)]
 pub struct OrElse<P, S, F> {
     pub(super) parser: P,

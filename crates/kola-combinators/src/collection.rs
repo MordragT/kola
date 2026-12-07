@@ -1,5 +1,6 @@
 use std::fmt::Debug;
 
+/// Accumulates parsed items and builds an output, with access to the input at each step.
 pub trait Collection<I, T>: Debug {
     type Output: Debug;
 

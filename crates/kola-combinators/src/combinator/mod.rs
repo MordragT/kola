@@ -42,6 +42,7 @@ pub use then::{IgnoreThen, Then, ThenIgnore};
 pub use throw::Throw;
 pub use to::To;
 
+/// Methods for composing parsers that produce a single result.
 pub const trait Combinator<I: Input, O: Debug>: Parser<I, O> + Copy {
     fn map<F, O1>(self, f: F) -> Map<Self, F, O>
     where
@@ -218,6 +219,17 @@ pub const trait Combinator<I: Input, O: Debug>: Parser<I, O> + Copy {
         Rewind { parser: self }
     }
 
+    /// Commits the current branch if this parser fails to match.
+    ///
+    /// On [`Failure::Abort`](crate::parser::Failure::Abort), adds `reason` as help
+    /// on the diagnostic, records it in the report, and returns
+    /// [`Failure::Throw`](crate::parser::Failure::Throw) with the report checkpoint.
+    /// Enclosing alternatives stop trying other branches when they receive it.
+    ///
+    /// Put this on a required part after a prefix has identified the branch.
+    /// For example, after the keyword `module`, a missing name is an error in the
+    /// module declaration. The failure mode controls backtracking independently
+    /// of how much input the parser consumed.
     fn throw(self, reason: &'static str) -> Throw<Self> {
         Throw {
             parser: self,
@@ -226,6 +238,17 @@ pub const trait Combinator<I: Input, O: Debug>: Parser<I, O> + Copy {
         }
     }
 
+    /// Recovers from a committed failure by skipping input and returning a fallback value.
+    ///
+    /// On [`Failure::Throw`](crate::parser::Failure::Throw), takes the diagnostics
+    /// from the report starting at the saved checkpoint and runs the skipper from
+    /// the current input position. The fallback receives the skipped location,
+    /// those diagnostics, and the input after skipping.
+    /// [`Failure::Abort`](crate::parser::Failure::Abort) still propagates to the caller.
+    ///
+    /// Choose a recovery point where the enclosing parser can resume. A declaration
+    /// list can [skip up to the next comma](crate::skip::skip_until), leave it for
+    /// the list parser, and use the fallback to return an error node.
     fn catch<S, F>(self, skipper: S, fallback: F) -> Catch<Self, S, F>
     where
         S: Skip<I>,
@@ -247,7 +270,13 @@ where
 {
 }
 
+/// Methods for collecting, folding, and recovering from failures in item sequences.
 pub const trait IterCombinator<I: Input, O>: IterParser<I, O> + Copy {
+    /// Recovers from a committed failure in one iteration step.
+    ///
+    /// Uses the same diagnostic and skipper behavior as [`Combinator::catch`].
+    /// The fallback becomes the current item, and the next step uses the existing
+    /// iteration state.
     fn catch<S, F>(self, skipper: S, fallback: F) -> Catch<Self, S, F>
     where
         S: Skip<I>,

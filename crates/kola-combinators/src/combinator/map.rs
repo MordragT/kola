@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, Parser},
 };
 
+/// Transforms the result of a successful parse.
 pub struct Map<P, F, O> {
     pub(super) _marker: PhantomData<O>,
     pub(super) parser: P,
@@ -47,6 +48,7 @@ where
     }
 }
 
+/// Transforms a parsed value using its source location and the input cursor.
 pub struct MapWith<P, F, O> {
     pub(super) _marker: PhantomData<O>,
     pub(super) parser: P,

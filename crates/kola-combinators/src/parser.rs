@@ -6,23 +6,21 @@ use crate::input::Input;
 
 /// The outcome of a failed parse attempt.
 ///
-/// Abort causes the parser to backtrack. Throw short circuits.
-///
-/// - [`Failure::Abort`] — the default failure kind. Never touches the [`Report`].
-/// - [`Failure::Throw`] — produced by the [`throw`] combinator. The diagnostic
-///   has been added to the [`Report`] and can be retrieved by an enclosing [`catch`].
+/// [`Abort`](Self::Abort) lets an enclosing alternative restore its input
+/// checkpoint and try the next branch. [`Throw`](Self::Throw) commits to the
+/// current branch and propagates through alternatives until recovery.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Failure {
-    /// A failure explicitly marked by [`throw`].
+    /// A failure committed by [`throw`](crate::combinator::Combinator::throw).
     ///
-    /// The diagnostic has already been added to the [`Report`] at the carried
-    /// index. An enclosing [`catch`] will drain the report from that point
-    /// and pass the diagnostics to its fallback.
+    /// The checkpoint marks where the diagnostics were added to the [`Report`].
+    /// An enclosing [`catch`](crate::combinator::Combinator::catch) takes those
+    /// diagnostics, skips input to recover, and passes the report to its fallback.
     Throw(ReportCheckpoint),
 
-    /// The default failure — the parser did not match the current input.
+    /// The default failure when the parser cannot match the input.
     ///
-    /// Never touches the [`Report`]. Silently discarded on backtrack.
+    /// The diagnostic stays with the failure and can be discarded on backtracking.
     Abort(Diagnostic),
 }
 
@@ -59,6 +57,7 @@ impl From<ReportCheckpoint> for Failure {
     }
 }
 
+/// Parses one result from the input cursor, with access to a shared diagnostic report.
 pub trait Parser<I: Input, O: Debug>: Sized {
     fn parse(&self, input: &mut I, report: &mut Report) -> Result<O, Failure>;
 }
@@ -74,14 +73,12 @@ where
     }
 }
 
+/// Parses a sequence one item at a time, keeping state between calls.
 pub trait IterParser<I: Input, O>: Sized {
     type State: Default;
 
-    /// Drive one step of the iteration.
-    /// Returns:
-    ///   Ok(Some(item)) - parsed an item, continue
-    ///   Ok(None)       - done, stop iteration
-    ///   Err(diag)      - fatal error
+    /// Parse the next item. `Ok(None)` ends the sequence and `Err` propagates a
+    /// [`Failure`] to the caller.
     fn drive(
         &self,
         state: &mut Self::State,

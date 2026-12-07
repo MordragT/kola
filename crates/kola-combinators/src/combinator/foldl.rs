@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, IterParser, Parser},
 };
 
+/// Parses an initial value and folds subsequent items into it in input order.
 pub struct Foldl<P, IP, F, O1> {
     pub(super) _marker: PhantomData<O1>,
     pub(super) init: P,
@@ -60,6 +61,7 @@ where
     }
 }
 
+/// Like [`Foldl`], with the location parsed so far and the input passed to each fold step.
 pub struct FoldlWith<P, IP, F, O1> {
     pub(super) _marker: PhantomData<O1>,
     pub(super) init: P,

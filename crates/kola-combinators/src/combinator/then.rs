@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, Parser},
 };
 
+/// Runs two parsers in order and returns both results.
 #[derive(Clone, Copy)]
 pub struct Then<P1, P2> {
     pub(super) first: P1,
@@ -28,6 +29,7 @@ where
     }
 }
 
+/// Runs two parsers in order and returns the second result.
 pub struct IgnoreThen<P1, P2, O> {
     pub(super) _marker: PhantomData<O>,
     pub(super) first: P1,
@@ -70,6 +72,7 @@ where
     }
 }
 
+/// Runs two parsers in order and returns the first result.
 pub struct ThenIgnore<P1, P2, O1> {
     pub(super) _marker: PhantomData<O1>,
     pub(super) first: P1,

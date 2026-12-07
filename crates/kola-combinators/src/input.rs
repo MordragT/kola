@@ -1,6 +1,7 @@
 use kola_span::{Loc, SourceId, Span};
 use std::fmt;
 
+/// A token cursor with source locations and checkpoints for backtracking.
 pub trait Input {
     type Token: Copy + fmt::Display + PartialEq;
     type Checkpoint: Copy;
@@ -42,6 +43,7 @@ pub trait Input {
     }
 }
 
+/// A cursor over a vector of tokens and their source spans.
 #[derive(Debug, Clone)]
 pub struct SimpleInput<T> {
     pub source_id: SourceId,

@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, Parser},
 };
 
+/// Runs a parser and replaces its successful result with a clone of a supplied value.
 pub struct To<O, P, T> {
     pub(super) _marker: PhantomData<O>,
     pub(super) parser: P,

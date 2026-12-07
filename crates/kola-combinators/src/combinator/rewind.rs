@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, Parser},
 };
 
+/// Runs a parser and restores the input position on both success and failure.
 #[derive(Clone, Copy)]
 pub struct Rewind<P> {
     pub(super) parser: P,

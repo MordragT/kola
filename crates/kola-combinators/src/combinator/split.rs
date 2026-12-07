@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, IterParser, Parser},
 };
 
+/// Parses a nonempty sequence and returns its first item separately from the rest.
 pub struct SplitHead<IP, O, C> {
     pub(super) _marker: PhantomData<(O, C)>,
     pub(super) iter: IP,
@@ -60,6 +61,7 @@ where
     }
 }
 
+/// Parses a nonempty sequence and returns its last item separately from the rest.
 pub struct SplitTail<IP, O, C> {
     pub(super) _marker: PhantomData<(O, C)>,
     pub(super) iter: IP,

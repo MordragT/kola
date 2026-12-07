@@ -6,6 +6,7 @@ use crate::{
     parser::{Failure, IterParser, Parser},
 };
 
+/// Parses separated items with count bounds and optional leading or trailing separators.
 pub struct SeparatedBy<P, S, OS, O> {
     pub(super) _marker: PhantomData<(OS, O)>,
     pub(super) parser: P,
@@ -69,6 +70,7 @@ impl<P, S, OS, O> SeparatedBy<P, S, OS, O> {
     }
 }
 
+/// Tracks the item count and whether the next step is the first.
 pub struct SeparatedByState {
     count: usize,
     first: bool,

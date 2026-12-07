@@ -3,10 +3,12 @@ use std::marker::PhantomData;
 
 use crate::input::Input;
 
+/// Advances the input to a recovery point and returns the location of the skipped region.
 pub trait Skip<I: Input>: Sized {
     fn skip(&self, input: &mut I) -> Loc;
 }
 
+/// Skips up to the first token matching a predicate, leaving that token in the input.
 pub struct SkipUntil<I, F> {
     _marker: PhantomData<I>,
     predicate: F,
@@ -63,6 +65,7 @@ where
     }
 }
 
+/// Skips through the target closing delimiter while tracking nested delimiter pairs.
 pub struct SkipDelimiters<I, const N: usize>
 where
     I: Input,
