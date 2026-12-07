@@ -62,10 +62,11 @@ where
     }
 }
 
-/// A simple ordered map implementation using a vector.
-/// Duplicate keys are explicitly allowed.
+/// A key-ordered map that preserves shadowed values.
 ///
-/// Keys are maintained in sorted order with binary search.
+/// Inserting a value for an existing key makes it visible and keeps the
+/// previous value. Removing the visible entry reveals the next value for
+/// that key, if any.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ShadowMap<K, V> {
     entries: Vec<(K, V)>,
@@ -216,12 +217,10 @@ where
         Ok(idx)
     }
 
-    /// Inserts a key-value pair into the map.
-    ///
-    /// The key is inserted at its correct position to maintain ordering.
+    /// Insert a key-value pair before any existing entries for the key.
     pub fn insert(&mut self, key: K, value: V) {
         let idx = match self.binary_search(&key) {
-            Ok(idx) => idx,  // Key exists, insert after the last occurrence
+            Ok(idx) => idx,  // Key exists, insert before the first occurrence
             Err(idx) => idx, // Key doesn't exist, insert at computed position
         };
         self.entries.insert(idx, (key, value));
@@ -279,7 +278,7 @@ where
         }
     }
 
-    /// Merges two `ImShadowMap`s in a left-biased fashion.
+    /// Merges two maps with entries from `self` taking precedence.
     ///
     /// For each key present in both maps, the value from `self` will be visible,
     /// and the value from `other` will be shadowed (preserved, but not visible).
@@ -293,7 +292,7 @@ where
         Self { entries: merged }
     }
 
-    /// Merges two `ImShadowMap`s in a right-biased fashion.
+    /// Merges two maps with entries from `other` taking precedence.
     ///
     /// For each key present in both maps, the value from `other` will be visible,
     /// and the value from `self` will be shadowed (preserved, but not visible).

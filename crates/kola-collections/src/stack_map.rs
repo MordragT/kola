@@ -1,70 +1,18 @@
-/// A stack-based map that maintains insertion order with LIFO semantics and allows duplicate keys.
+/// An insertion-ordered stack of key-value pairs that allows duplicate keys.
 ///
-/// `StackMap<K, V>` is essentially a `Vec<(K, V)>` with map-like operations, optimized for
-/// scenarios where push/pop operations are frequent and lookups are moderately common.
-/// Most recent bindings shadow older ones, making it ideal for lexical scoping and
-/// variable binding contexts.
-///
-/// ## Key Properties
-///
-/// - **LIFO semantics**: Push/pop operations work on the most recent end
-/// - **Duplicate keys**: Multiple values can be associated with the same key
-/// - **Insertion order**: Maintains the order in which items were added
-/// - **Shadowing**: Lookups return the most recently inserted value for a key
-/// - **Memory efficient**: Single contiguous allocation with excellent cache locality
-///
-/// ## Time Complexity
-///
-/// | Operation           | Complexity     | Notes                                       |
-/// |---------------------|----------------|---------------------------------------------|
-/// | `push(k, v)`        | O(1) amortized | Append to end of vector                     |
-/// | `pop()`             | O(1)           | Remove from end of vector                   |
-/// | `get_first(k)`      | O(n)           | Linear search from start, early termination |
-/// | `get_last(k)`       | O(n)           | Linear search from end, early termination   |
-/// | `contains_key(k)`   | O(n)           | Linear search, early termination            |
-/// | `remove_first(k)`   | O(n)           | Linear search + array shifting              |
-/// | `remove_last(k)`    | O(n)           | Linear search + array shifting              |
-/// | `remove_all(k)`     | O(n)           | Single pass with drain, preserves order     |
-/// | `len()`, `clear()`  | O(1)           | Direct vector operations                    |
-///
-/// **Performance Notes**:
-/// - Lookups are O(n) but benefit from cache locality and early termination
-/// - Recent bindings are found quickly due to reverse search order
-/// - Push/pop operations are highly optimized for LIFO workloads
-///
-/// ## Comparison with Alternatives
-///
-/// | Data Structure        | Push     | Pop      | Lookup   | Memory    | Best For                              |
-/// |-----------------------|----------|----------|----------|-----------|---------------------------------------|
-/// | `StackMap`            | O(1)     | O(1)     | O(n)     | Excellent | Push/pop heavy, moderate lookups      |
-/// | `HashMap<K, Vec<V>>`  | O(1)     | O(1)     | O(1)     | Good      | Lookup heavy workloads                |
-/// | `BTreeMap<K, Vec<V>>` | O(log n) | O(log n) | O(log n) | Good      | Ordered iteration + fast lookups      |
-/// | `Vec<(K, V)>`         | O(1)     | O(1)     | O(n)     | Excellent | Same as StackMap but no map API       |
-/// | `ShadowStack`         | O(n)     | O(n)     | O(log n) | Good      | Mixed ops, needs ordering             |
-///
-/// # Examples
+/// [`get_last`](Self::get_last) searches backward in linear time. Popping the
+/// top entry exposes any previous binding for its key.
 ///
 /// ```rust
 /// use kola_collections::StackMap;
 ///
-/// let mut scope = StackMap::new();
+/// let mut bindings = StackMap::new();
+/// bindings.push("x", 1);
+/// bindings.push("x", 2);
 ///
-/// // Bind variables with shadowing support
-/// scope.push("x", 1);
-/// scope.push("y", 2);
-/// scope.push("x", 3);  // Shadows previous "x"
-///
-/// assert_eq!(scope.get(&"x"), Some(&3)); // Most recent binding
-/// assert_eq!(scope.get(&"y"), Some(&2));
-/// assert_eq!(scope.len(), 3);
-///
-/// // LIFO removal for scope exit
-/// assert_eq!(scope.pop(), Some(("x", 3)));
-/// assert_eq!(scope.get(&"x"), Some(&1)); // Previous binding restored
-///
-/// // Efficient bulk operations
-/// scope.extend([("a", 10), ("b", 20)]);
-/// assert_eq!(scope.len(), 4);
+/// assert_eq!(bindings.get_last(&"x"), Some(&2));
+/// assert_eq!(bindings.pop(), Some(("x", 2)));
+/// assert_eq!(bindings.get_last(&"x"), Some(&1));
 /// ```
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StackMap<K, V>(Vec<(K, V)>);
@@ -118,7 +66,7 @@ impl<K, V> StackMap<K, V> {
         self.0.clear();
     }
 
-    /// Resizes the map to contain exactly `len` elements.
+    /// Keep at most the first `len` entries.
     #[inline]
     pub fn truncate(&mut self, len: usize) {
         self.0.truncate(len);

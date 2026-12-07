@@ -1,3 +1,13 @@
+//! Collections for traversal, dependency analysis, and lexical scope.
+//!
+//! Use [`Worklist`] for pending items that should each be scheduled once. [`Memo`]
+//! stores recursive results and detects revisits to active keys. [`DependencyGraph`]
+//! orders items by dependency and can trace a dependent back to a source.
+//!
+//! [`StackMap`] keeps bindings in insertion order, and [`LinearScope`] uses it to
+//! enter and exit one binding at a time. [`ShadowMap`] keeps entries in key order
+//! and exposes the currently visible value for each key.
+
 pub mod dependency_graph;
 pub mod errors;
 pub mod memo;

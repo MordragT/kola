@@ -5,6 +5,7 @@ use std::{
 
 use derive_more::Display;
 
+/// Whether a traversal has started or finished visiting an item.
 #[derive(Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VisitState {
     Unvisited,
@@ -12,6 +13,8 @@ pub enum VisitState {
     Visited,
 }
 
+/// Tracks visit states by key. Unrecorded keys are treated as unvisited by
+/// [`get`](Self::get).
 #[derive(Debug, Clone)]
 pub struct VisitMap<T>(HashMap<T, VisitState>);
 

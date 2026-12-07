@@ -2,35 +2,20 @@ use std::fmt::Debug;
 
 use crate::StackMap;
 
-/// A linear scope stack implementing single-binding lexical environments.
+/// A lexical scope stack with one binding per level.
 ///
-/// Implements the scope model where each variable introduction creates a new
-/// scope frame containing exactly one binding. Used in languages where
-/// variables are introduced individually rather than in declaration blocks.
+/// Lookup starts at the newest level. Save [`depth`](Self::depth) before
+/// introducing several bindings and use [`restore_depth`](Self::restore_depth)
+/// to leave them together.
 ///
-/// ## Implementation
-/// Built on `StackMap` which maintains variable bindings in a vector with LIFO semantics,
-/// allowing duplicate keys where later bindings shadow earlier ones. Provides
-/// O(n) lookup and O(1) scope entry/exit operations.
-///
-/// ## Scope Model
-/// ```text
-/// scope_stack: [("x", 1), ("y", 2), ("x", 3)]
-///                                      ↑
-///                                   current binding for "x"
-/// ```
-///
-/// ## Use Cases
-/// - Let-expressions: `let x = 1 in let x = 2 in x`
-/// - Lambda parameters: `λx. λy. λx. body`
-///
-/// # Example
 /// ```rust
+/// use kola_collections::LinearScope;
+///
 /// let mut scope = LinearScope::new();
-/// scope.enter("x", 42);     // Push binding
-/// scope.enter("x", 100);    // Shadow previous
+/// scope.enter("x", 42);
+/// scope.enter("x", 100);
 /// assert_eq!(scope.get(&"x"), Some(&100));
-/// scope.exit(&"x");         // Restore previous
+/// assert_eq!(scope.exit(&"x"), 100);
 /// assert_eq!(scope.get(&"x"), Some(&42));
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -62,6 +47,7 @@ impl<K, V> LinearScope<K, V> {
         self.0.len()
     }
 
+    /// Keep at most the first `depth` bindings.
     pub fn restore_depth(&mut self, depth: usize) {
         self.0.truncate(depth)
     }
@@ -131,7 +117,11 @@ where
         self.0.push(key, value);
     }
 
-    /// Exits the current scope by popping the most recent binding
+    /// Exit the current scope and return its binding's value.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the scope is empty or `key` differs from the top binding's key.
     #[inline]
     pub fn exit(&mut self, key: &K) -> V
     where

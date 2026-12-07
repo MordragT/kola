@@ -1,17 +1,13 @@
 //! A memo table for recursive computations that can detect cycles.
 //!
-//! The memo owns two things that usually leak into the caller: the table of
-//! finished results, and the stack of keys currently being computed. A request
-//! for a key that is already on the stack is a cycle, and the memo reports the
-//! path through the stack.
+//! Requesting a key already on the active stack reports the cycle through that
+//! stack. Finished results can be reused by subsequent requests.
 //!
-//! The API is split into [`Memo::begin`] and [`Memo::finish`] instead of taking
-//! a closure. A recursive computation usually needs `&mut` access to both the
-//! memo and the state around it, and a closure that receives neither would
-//! fight the borrow checker.
+//! [`Memo::begin`] and [`Memo::finish`] let the computation borrow the memo
+//! and its surrounding state while the key is active.
 //!
-//! ```ignore
-//! # use memo::{Begin, Memo};
+//! ```rust
+//! # use kola_collections::{Begin, Memo};
 //! fn fib(memo: &mut Memo<u64, u64>, n: u64) -> Result<u64, Vec<u64>> {
 //!     match memo.begin(n).map_err(|c| c.into_path())? {
 //!         Begin::Cached(v) => Ok(v),

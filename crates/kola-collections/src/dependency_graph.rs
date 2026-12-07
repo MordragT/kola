@@ -1,4 +1,4 @@
-//! Module for tracking dependencies between modules.
+//! Track dependencies between items and traverse them in either direction.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
@@ -72,13 +72,15 @@ impl<T: Eq + Hash + Copy> Reach<T> {
     }
 }
 
-/// Graph of dependencies between modules
+/// A directed graph of dependencies between items.
+///
+/// Each edge goes from an item to one of its dependencies.
 #[derive(Debug, Clone)]
 pub struct DependencyGraph<T> {
-    /// Forward dependencies (module -> dependencies)
+    /// Items needed by each item.
     forward: HashMap<T, HashSet<T>>,
 
-    /// Reverse dependencies (module -> dependents)
+    /// Items that need each item.
     reverse: HashMap<T, HashSet<T>>,
 }
 
@@ -128,7 +130,7 @@ impl<T: Eq + Hash + Copy> DependencyGraph<T> {
         self.reverse.entry(item).or_default();
     }
 
-    /// Add a dependency edge
+    /// Record that `from` depends on `to`.
     pub fn add_dependency(&mut self, from: T, to: T) {
         // Add forward dependency
         self.forward.entry(from).or_default().insert(to);
@@ -158,7 +160,10 @@ impl<T: Eq + Hash + Copy> DependencyGraph<T> {
         Reach { predecessors }
     }
 
-    /// Perform a topological sort of the modules
+    /// Order items so each dependency comes before the items that need it.
+    ///
+    /// The order of independent items may vary. A cyclic graph returns the
+    /// path of a cycle.
     pub fn topological_sort(&self) -> Result<Vec<T>, CycleError<T>>
     where
         T: Debug,
