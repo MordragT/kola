@@ -1,10 +1,19 @@
+//! Names shared by the compiler and runtime for Kola's builtins.
+//!
+//! The binder uses [`BuiltinId`] and [`BuiltinType`] to recognize builtin
+//! functions and type constructors. The type checker and the machine share
+//! [`BuiltinLexicon`] so that builtin signatures and runtime values use the
+//! same labels and tags.
+
 use kola_interner::{StrInterner, StrKey};
 use std::fmt;
 use strum::{
     AsRefStr, Display, EnumCount, EnumIter, EnumString, FromRepr, IntoStaticStr, VariantNames,
 };
 
-/// BuiltinType - the simple, closed set of primitive type constructors
+/// Primitive type constructors recognized by the binder.
+///
+/// [`from_name`](Self::from_name) takes the source spelling, such as `Num` or `List`.
 #[derive(
     Debug,
     Clone,
@@ -48,6 +57,8 @@ pub fn is_builtin_type(s: &str) -> bool {
     s.parse::<BuiltinType>().is_ok()
 }
 
+/// Variant tags shared by builtin signatures and the values they return.
+/// Their spellings match Kola tags such as `Some` and `Err`.
 #[derive(
     Debug,
     Clone,
@@ -92,6 +103,8 @@ pub fn find_builtin_tag(s: &str) -> Option<BuiltinTag> {
     s.parse().ok()
 }
 
+/// Record field labels used in builtin arguments and results.
+/// Their spellings match Kola fields such as `index` and `value`.
 #[derive(
     Debug,
     Clone,
@@ -155,6 +168,10 @@ pub fn find_builtin_label(s: &str) -> Option<BuiltinLabel> {
     s.parse().ok()
 }
 
+/// Interned keys for builtin record labels and variant tags.
+///
+/// Construct it with the program's string interner so these keys agree with
+/// the labels and tags written in the program.
 #[derive(Debug, Clone)]
 pub struct BuiltinLexicon {
     labels: [StrKey; BuiltinLabel::COUNT],
@@ -185,7 +202,10 @@ impl BuiltinLexicon {
     }
 }
 
-/// BuiltinId - one discriminant per builtin function
+/// A builtin function's identity in binding, typing, and execution.
+///
+/// [`from_name`](Self::from_name) takes the Kola spelling, such as `list_length`.
+/// Its display form is `__builtin_list_length`, as used in compiler output.
 #[derive(
     Debug,
     Clone,
