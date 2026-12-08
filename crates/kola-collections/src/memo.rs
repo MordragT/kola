@@ -1,30 +1,4 @@
-//! A memo table for recursive computations that can detect cycles.
-//!
-//! Requesting a key already on the active stack reports the cycle through that
-//! stack. Finished results can be reused by subsequent requests.
-//!
-//! [`Memo::begin`] and [`Memo::finish`] let the computation borrow the memo
-//! and its surrounding state while the key is active.
-//!
-//! ```rust
-//! # use kola_collections::{Begin, Memo};
-//! fn fib(memo: &mut Memo<u64, u64>, n: u64) -> Result<u64, Vec<u64>> {
-//!     match memo.begin(n).map_err(|c| c.into_path())? {
-//!         Begin::Cached(v) => Ok(v),
-//!         Begin::Compute => {
-//!             let result = if n < 2 {
-//!                 Ok(n)
-//!             } else {
-//!                 fib(memo, n - 1).and_then(|a| Ok(a + fib(memo, n - 2)?))
-//!             };
-//!             memo.finish(&n, &result);
-//!             result
-//!         }
-//!     }
-//! }
-//! let mut memo = Memo::new();
-//! assert_eq!(fib(&mut memo, 30), Ok(832040));
-//! ```
+//! Memoization for recursive computations.
 
 use std::collections::BTreeMap;
 
@@ -65,6 +39,32 @@ enum State<V> {
 }
 
 /// Memoized results plus the stack of computations in progress.
+///
+/// Requesting a key already on the active stack reports the cycle through that
+/// stack. Finished results can be reused by subsequent requests.
+///
+/// [`Memo::begin`] and [`Memo::finish`] let the computation borrow the memo
+/// and its surrounding state while the key is active.
+///
+/// ```rust
+/// # use kola_collections::{Begin, Memo};
+/// fn fib(memo: &mut Memo<u64, u64>, n: u64) -> Result<u64, Vec<u64>> {
+///     match memo.begin(n).map_err(|c| c.into_path())? {
+///         Begin::Cached(v) => Ok(v),
+///         Begin::Compute => {
+///             let result = if n < 2 {
+///                 Ok(n)
+///             } else {
+///                 fib(memo, n - 1).and_then(|a| Ok(a + fib(memo, n - 2)?))
+///             };
+///             memo.finish(&n, &result);
+///             result
+///         }
+///     }
+/// }
+/// let mut memo = Memo::new();
+/// assert_eq!(fib(&mut memo, 30), Ok(832040));
+/// ```
 #[derive(Debug, Clone)]
 pub struct Memo<K, V> {
     states: BTreeMap<K, State<V>>,
