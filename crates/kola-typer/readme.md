@@ -34,3 +34,10 @@ for each context.
 In `api`, the typer checks `answer` using the promise that `required` has type
 `Num`. In `ready`, the read reaches the supplied value `1`, and the typer
 verifies it meets the promise. Supplying `"one"` would fail that contract check.
+
+## Potential optimization
+
+If generalization becomes a bottleneck, investigate tracking inference levels
+to identify which variables can be quantified. Measure the cost of the current
+free-variable traversal first, given that Kola generalizes at top-level value
+bindings. [Efficient generalization with levels](https://okmij.org/ftp/ML/generalization.html#levels)

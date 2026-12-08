@@ -199,10 +199,6 @@ impl<'a> Unifier<'a> {
 
     #[inline]
     fn unify_var(&mut self, lhs: &TypeVar, rhs: &TypeVar) {
-        // Apply current substitution to resolve any already-bound variables
-        let lhs = lhs.apply_cow(self.substitution);
-        let rhs = rhs.apply_cow(self.substitution);
-
         if lhs == rhs {
             // If they are the same, no need to unify
             return;

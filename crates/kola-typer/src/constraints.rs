@@ -125,10 +125,6 @@ impl Constraints {
         for c in self.0 {
             match c {
                 Constraint::Inst { from, to } => {
-                    // Apply current substitutions to the variables
-                    let from = from.apply(s);
-                    let to = to.apply(s);
-
                     trace!("INSTANTIATE: {} => {}", from, to);
 
                     // Fresh variables must not have a class

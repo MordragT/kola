@@ -104,9 +104,12 @@ pub struct TypedNodes {
     pub comp_types: MaybeVec<node::CompType, types::CompType>,
     #[relation]
     pub type_exprs: MaybeVec<node::TypeExpr, types::PolyType>,
+    // Keep the variable identities introduced by quantifier declarations.
     #[relation]
+    #[substitutable(skip)]
     pub type_var_binds: MaybeVec<node::TypeVarBind, types::TypeVar>,
     #[relation]
+    #[substitutable(skip)]
     pub forall_binders: MaybeVec<node::ForallBinder, Vec<types::TypeVar>>,
     #[relation]
     pub type_schemes: MaybeVec<node::TypeScheme, types::PolyType>,

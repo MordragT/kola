@@ -20,16 +20,6 @@ pub struct TypeVar {
     kind: Kind,
 }
 
-// TODO this is just to make the compiler happy, the actual implementation of try_apply is under here
-// This should be removed and handled in some better way, but is required,
-// because TypeVar is inside the TypePhase and therefore to implement Substitutable for TypedNodes
-// this is also required.
-impl Substitutable<Substitution> for TypeVar {
-    fn try_apply(&self, _s: &mut Substitution) -> Option<Self> {
-        None
-    }
-}
-
 impl fmt::Display for TypeVar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind {
@@ -39,9 +29,6 @@ impl fmt::Display for TypeVar {
         }
     }
 }
-/// Efficient generalization with levels
-/// https://okmij.org/ftp/ML/generalization.html#levels
-// static LEVEL: AtomicU32 = AtomicU32::new(0);
 static GENERATOR: AtomicU32 = AtomicU32::new(0);
 
 impl TypeVar {
