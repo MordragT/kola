@@ -1,6 +1,6 @@
 use kola_binder::fixture::bind_project;
 use kola_linker::fixture::{Outcome, Pass, Project, link_project};
-use kola_linker::{LinkError, LinkQueryError, Receiver};
+use kola_linker::{LinkError, LinkMode, LinkQueryError, Receiver};
 use kola_span::{Diagnostic, Report};
 use kola_tree::node::ValueName;
 
@@ -64,9 +64,12 @@ fn formats_source_error_after_construction_drops_the_bound_trees() {
     let source = "{ module base = {}, module alias = base::missing }";
     let (mut bound, context) =
         bind_project(&Project::new("test.kl", source)).expect("fixture binds");
-    let Err(LinkError::Source(error)) =
-        kola_linker::link_project(&mut bound, context.entry.unwrap(), &mut Report::new())
-    else {
+    let Err(LinkError::Source(error)) = kola_linker::link(
+        &mut bound,
+        context.entry.unwrap(),
+        LinkMode::Project,
+        &mut Report::new(),
+    ) else {
         panic!("expected a source error");
     };
     let diagnostic = error.into_diagnostic(&context.names);
@@ -83,7 +86,13 @@ fn a_standalone_member_lookup_returns_a_query_error() {
     let entry = bound.root(context.entry.unwrap()).unwrap();
     let key = ValueName::new(context.names.intern("missing")).into();
     let receiver = Receiver::Literal(entry);
-    let program = kola_linker::link_project(&mut bound, entry.file, &mut Report::new()).unwrap();
+    let program = kola_linker::link(
+        &mut bound,
+        entry.file,
+        LinkMode::Project,
+        &mut Report::new(),
+    )
+    .unwrap();
     assert_eq!(
         program.lookup(receiver, key),
         Err(LinkQueryError::MissingMember(receiver, key)),

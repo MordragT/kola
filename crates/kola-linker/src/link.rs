@@ -16,24 +16,6 @@ use crate::{
     SourceLinkError, checking::Checking, diagnostic, receiver::ReceiverBuilder,
 };
 
-/// Link the public entry point and the definitions and contracts it needs.
-pub fn link_entry(
-    files: &mut dyn BoundFileProvider,
-    entry_file: SourceId,
-    report: &mut Report,
-) -> Result<LinkedProgram, LinkError> {
-    link(files, entry_file, report, LinkMode::Entry)
-}
-
-/// Check the entry file and its imports, including the surfaces of `using` providers.
-pub fn link_project(
-    files: &mut dyn BoundFileProvider,
-    entry_file: SourceId,
-    report: &mut Report,
-) -> Result<LinkedProgram, LinkError> {
-    link(files, entry_file, report, LinkMode::Project)
-}
-
 /// Checking work that can wait until the current receiver lookup completes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Work {
@@ -44,9 +26,12 @@ enum Work {
     Definition(Definition),
 }
 
-#[derive(Clone, Copy)]
-enum LinkMode {
+/// Which definitions and contracts a link request checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkMode {
+    /// Follow the dependencies and contracts needed by public `main`.
     Entry,
+    /// Check the entry file and its imports, including the surfaces of `using` providers.
     Project,
 }
 
@@ -165,17 +150,18 @@ impl<'a> LinkContext<'a> {
     }
 }
 
-fn link(
+/// Construct receivers and check definitions reached under the chosen link mode.
+pub fn link(
     files: &mut dyn BoundFileProvider,
-    file: SourceId,
-    report: &mut Report,
+    entry_file: SourceId,
     mode: LinkMode,
+    report: &mut Report,
 ) -> Result<LinkedProgram, LinkError> {
     let mut builder = ReceiverBuilder::default();
     let mut pending = PendingChecks::default();
     let mut checking = Checking::default();
     let mut context = LinkContext::new(files, report, mode, &mut pending);
-    let (entry, main) = check(file, &mut builder, &mut checking, &mut context)?;
+    let (entry, main) = check(entry_file, &mut builder, &mut checking, &mut context)?;
     let (bound, receivers) = builder.finish();
     let demands = pending.finish(main);
     let checked = checking.finish(&bound, &receivers, &demands)?;

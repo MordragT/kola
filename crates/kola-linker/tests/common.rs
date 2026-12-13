@@ -5,7 +5,7 @@ use kola_binder::{
     fixture::{Project, bind_project},
 };
 use kola_interner::StrInterner;
-use kola_linker::{ExprSite, LinkError, LinkedProgram, link_project};
+use kola_linker::{ExprSite, LinkError, LinkMode, LinkedProgram};
 use kola_span::Report;
 use kola_tree::node::ModuleName;
 
@@ -21,7 +21,12 @@ pub fn bind(source: &str, imports: &[(&str, &str)]) -> (BoundProgram, TreeId, St
 
 /// Check a project from its entry using the in-memory file provider.
 pub fn link(mut bound: BoundProgram, entry: TreeId) -> Result<LinkedProgram, LinkError> {
-    link_project(&mut bound, entry.file, &mut Report::new())
+    kola_linker::link(
+        &mut bound,
+        entry.file,
+        LinkMode::Project,
+        &mut Report::new(),
+    )
 }
 
 /// Check a single-file fixture and return its entry tree.

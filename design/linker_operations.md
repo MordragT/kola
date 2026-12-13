@@ -194,9 +194,8 @@ workspace and an in-memory `BoundProgram`.
 
 ### Borrowed context and a single result
 
-The crate-level functions `link_entry` and `link_project` call the same
-link function. That function owns the receiver builder, pending checks, and
-checker as local variables. Receiver construction and declaration opening
+The crate-level `link` function takes a `LinkMode` and owns the receiver
+builder, pending checks, and checker as local variables. Receiver construction and declaration opening
 borrow the file provider, report, and pending work through `LinkContext`.
 They request checks as they discover them. `link.rs` owns the worklist
 and chooses the seeds for each mode. `receiver.rs` owns receiver

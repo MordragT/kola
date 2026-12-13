@@ -8,7 +8,7 @@ use kola_bindings::{BoundFile, BoundFileProvider, BoundProgram};
 use kola_builtins::BuiltinLexicon;
 use kola_interner::StrInterner;
 use kola_lexer::{lex_file, token::Tokens};
-use kola_linker::{LinkedProgram, link_entry, link_project};
+use kola_linker::{LinkMode, LinkedProgram, link};
 use kola_lowerer::module::{Program, lower};
 use kola_parser::parser::{ParseInput, parse};
 use kola_span::{
@@ -19,7 +19,7 @@ use kola_typer::driver::{TypedProgram, type_check};
 
 /// Compiler state for one source snapshot and its shared name table.
 pub struct Workspace {
-    files: WorkspaceFiles,
+    files: SourceFiles,
     lexicon: BuiltinLexicon,
     report: Report,
 }
@@ -30,7 +30,7 @@ impl Workspace {
         let mut names = StrInterner::default();
         let lexicon = BuiltinLexicon::new(&mut names);
         Self {
-            files: WorkspaceFiles {
+            files: SourceFiles {
                 fs: Box::new(fs),
                 paths: SourcePaths::default(),
                 sources: SourceCache::default(),
@@ -43,9 +43,8 @@ impl Workspace {
     }
 
     /// Canonicalize an explicit input path and register its source ID.
-    pub fn source_id(&mut self, path: &Utf8Path) -> io::Result<SourceId> {
-        let path = self.files.fs.canonicalize(path)?;
-        Ok(self.files.paths.intern(path))
+    pub fn register_source(&mut self, path: &Utf8Path) -> io::Result<SourceId> {
+        self.files.register_source(path)
     }
 
     /// Return the cached snapshot or read the registered source into the cache.
@@ -73,13 +72,8 @@ impl Workspace {
         bound
     }
 
-    pub(super) fn link(&mut self, entry: SourceId, whole_project: bool) -> Option<LinkedProgram> {
-        let result = if whole_project {
-            link_project(&mut self.files, entry, &mut self.report)
-        } else {
-            link_entry(&mut self.files, entry, &mut self.report)
-        };
-        result
+    pub(super) fn link(&mut self, entry: SourceId, mode: LinkMode) -> Option<LinkedProgram> {
+        link(&mut self.files, entry, mode, &mut self.report)
             .map_err(|error| error.report(&self.files.names, &mut self.report))
             .ok()
     }
@@ -96,7 +90,7 @@ impl Workspace {
     }
 
     pub(super) fn compile(&mut self, entry: SourceId) -> Option<Program> {
-        let linked = self.link(entry, false)?;
+        let linked = self.link(entry, LinkMode::Entry)?;
         self.type_check(&linked)?;
         lower(&linked).or_else(|| {
             self.report.add_issue(Issue::error(
@@ -146,7 +140,7 @@ impl BoundFileProvider for Workspace {
 }
 
 /// File preparation state that can be lent to the linker alongside the report.
-struct WorkspaceFiles {
+struct SourceFiles {
     fs: Box<dyn FileSystem>,
     paths: SourcePaths,
     sources: SourceCache,
@@ -154,7 +148,12 @@ struct WorkspaceFiles {
     bound: BoundProgram,
 }
 
-impl WorkspaceFiles {
+impl SourceFiles {
+    fn register_source(&mut self, path: &Utf8Path) -> io::Result<SourceId> {
+        let path = self.fs.canonicalize(path)?;
+        Ok(self.paths.intern(path))
+    }
+
     fn read_source(&mut self, file: SourceId) -> io::Result<Arc<Source>> {
         if let Some(source) = self.sources.get(file) {
             return Ok(Arc::clone(source));
@@ -182,7 +181,7 @@ impl WorkspaceFiles {
     }
 }
 
-impl BoundFileProvider for WorkspaceFiles {
+impl BoundFileProvider for SourceFiles {
     fn bound_file(&mut self, file: SourceId, report: &mut Report) -> Option<Arc<BoundFile>> {
         if let Some(bound) = self.bound.file(file) {
             return Some(Arc::clone(bound));

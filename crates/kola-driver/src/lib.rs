@@ -9,16 +9,15 @@
 
 mod workspace;
 
-use std::{io, sync::Arc};
+use std::{fmt, io, sync::Arc};
 
 use camino::Utf8Path;
 use kola_binder::print::BindingDecorator;
-use kola_bindings::{BoundProgram, DeclarationSite, TreeId};
-
+use kola_bindings::BoundProgram;
 use kola_interner::StrInterner;
 use kola_ir::print::render_ir;
 use kola_lexer::token::TokenPrinter;
-use kola_linker::{Definition, LinkedProgram, Origin, print::LinkDecorator};
+use kola_linker::{Definition, LinkMode, LinkedProgram, Origin, print::LinkDecorator};
 use kola_lowerer::module::Program;
 use kola_machine::machine::{Ctx, Machine};
 use kola_print::{PrintOptions, prelude::*};
@@ -31,7 +30,7 @@ use kola_tree::{
 };
 pub use workspace::Workspace;
 
-use kola_typer::{driver::TypedProgram, print::TypeDecorator};
+use kola_typer::{driver::TypedProgram, nodes::TypedNodes, print::TypeDecorator};
 
 /// Runs compiler commands and owns their reusable print storage.
 #[derive(Default)]
@@ -62,9 +61,24 @@ impl Driver {
     ) -> io::Result<TreeMap> {
         let mut trees = TreeMap::new();
         self.for_files(workspace, paths, |driver, workspace, file| {
-            if let Some(tree) = driver.lex_and_print(workspace, file) {
+            let Some(source) = Self::read_source(workspace, file) else {
+                return;
+            };
+            let checkpoint = workspace.report().checkpoint();
+            let tokens = workspace.lex(file, source.text());
+            driver.print_tokens(&tokens);
+            if workspace.report().has_messages_since(checkpoint) {
+                return;
+            }
+            if let Some(tree) = workspace.parse(file, tokens) {
                 let root = tree.root_tree();
-                driver.print_tree(workspace.names(), root, &root.root_id(), Decorators::new());
+                driver.print_tree(
+                    workspace.names(),
+                    root,
+                    &root.root_id(),
+                    Decorators::new(),
+                    None,
+                );
                 trees.insert(file, tree);
             }
         })?;
@@ -90,6 +104,7 @@ impl Driver {
                         tree,
                         &tree.root_id(),
                         Decorators::new().with(&decorator),
+                        None,
                     );
                 }
                 bound.insert(file);
@@ -105,8 +120,14 @@ impl Driver {
         path: impl AsRef<Utf8Path>,
     ) -> io::Result<Option<LinkedProgram>> {
         self.command(workspace, path.as_ref(), |driver, workspace, entry| {
-            let program = workspace.link(entry, true)?;
-            driver.print_linked_declarations(workspace.names(), &program);
+            let program = workspace.link(entry, LinkMode::Project)?;
+            let declarations = program.definitions().map(|definition| (definition, None));
+            driver.print_declarations(
+                workspace.names(),
+                &program,
+                "Linked declaration",
+                declarations,
+            );
             Some(program)
         })
     }
@@ -118,9 +139,19 @@ impl Driver {
         path: impl AsRef<Utf8Path>,
     ) -> io::Result<Option<TypedProgram>> {
         self.command(workspace, path.as_ref(), |driver, workspace, entry| {
-            let program = workspace.link(entry, true)?;
+            let program = workspace.link(entry, LinkMode::Project)?;
             let typed = workspace.type_check(&program)?;
-            driver.print_typed_declarations(workspace.names(), &program, &typed);
+            let declarations = program.definitions().filter_map(|definition| {
+                typed
+                    .nodes(definition)
+                    .map(|nodes| (definition, Some(nodes)))
+            });
+            driver.print_declarations(
+                workspace.names(),
+                &program,
+                "Typed declaration",
+                declarations,
+            );
             Some(typed)
         })
     }
@@ -176,7 +207,7 @@ impl Driver {
         stages: impl FnOnce(&Self, &mut Workspace, SourceId) -> Option<T>,
     ) -> io::Result<Option<T>> {
         self.arena.reset();
-        let entry = workspace.source_id(path)?;
+        let entry = workspace.register_source(path)?;
         let result = stages(self, workspace, entry);
         workspace.render_report()?;
         Ok(result)
@@ -191,7 +222,7 @@ impl Driver {
         self.arena.reset();
         for path in paths {
             let path = path.as_ref();
-            match workspace.source_id(path) {
+            match workspace.register_source(path) {
                 Ok(file) => stage(self, workspace, file),
                 Err(error) => workspace.report_mut().add_issue(Issue::error(
                     format!("Could not canonicalize {path}: {error}"),
@@ -213,78 +244,41 @@ impl Driver {
         }
     }
 
-    fn lex_and_print(
-        &self,
-        workspace: &mut Workspace,
-        file: SourceId,
-    ) -> Option<kola_tree::source::SourceTrees> {
-        let source = Self::read_source(workspace, file)?;
-        let checkpoint = workspace.report().checkpoint();
-        let tokens = workspace.lex(file, source.text());
-        self.print_tokens(&tokens);
-        if workspace.report().has_messages_since(checkpoint) {
-            return None;
-        }
-        workspace.parse(file, tokens)
-    }
-
     fn print_tokens(&self, tokens: &kola_lexer::token::Tokens<'_>) {
         TokenPrinter(self.print_options).print(tokens, self.print_options, &self.arena);
     }
 
-    /// Print the binder and linker annotations for each written definition.
-    fn print_linked_declarations(&self, names: &StrInterner, program: &LinkedProgram) {
-        for (definition, site) in written_definitions(program) {
-            let (binding, linked) = self.link_decorators(names, program, definition, site.tree);
-            println!("\nLinked declaration {:?}", definition.receiver);
-            self.print_tree(
-                names,
-                program.bound().tree(site.tree),
-                &site.node,
-                Decorators::new().with(&binding).with(&linked),
-            );
-        }
-    }
-
-    /// Print type annotations for the written definitions the typer annotated.
-    fn print_typed_declarations(
+    /// Print the chosen written definitions with their contextual annotations.
+    fn print_declarations<'a>(
         &self,
         names: &StrInterner,
         program: &LinkedProgram,
-        typed: &TypedProgram,
+        heading: &str,
+        declarations: impl Iterator<Item = (Definition, Option<&'a TypedNodes>)>,
     ) {
-        for (definition, site) in written_definitions(program) {
-            let Some(nodes) = typed.nodes(definition) else {
+        let bound = program.bound();
+        for (definition, nodes) in declarations {
+            let Origin::Written(site) = definition.origin else {
                 continue;
             };
-            let (binding, linked) = self.link_decorators(names, program, definition, site.tree);
-            let types = TypeDecorator(nodes);
-            println!("\nTyped declaration {:?}", definition.receiver);
+            let bindings = bound
+                .module(site.tree)
+                .expect("a written declaration was bound");
+            let binding = BindingDecorator(bindings);
+            let linked = LinkDecorator::new(program, definition, names);
+            let types = nodes.map(TypeDecorator);
+            let mut decorators = Decorators::new().with(&binding).with(&linked);
+            if let Some(types) = &types {
+                decorators = decorators.with(types);
+            }
             self.print_tree(
                 names,
-                program.bound().tree(site.tree),
+                bound.tree(site.tree),
                 &site.node,
-                Decorators::new().with(&binding).with(&linked).with(&types),
+                decorators,
+                Some(format_args!("{heading} {:?}", definition.receiver)),
             );
         }
-    }
-
-    /// Prepare the lexical and contextual decorators shared by both print stages.
-    fn link_decorators<'a>(
-        &self,
-        names: &'a StrInterner,
-        program: &'a LinkedProgram,
-        definition: Definition,
-        tree: TreeId,
-    ) -> (BindingDecorator<'a>, LinkDecorator<'a>) {
-        let bindings = program
-            .bound()
-            .module(tree)
-            .expect("a written declaration was bound");
-        (
-            BindingDecorator(bindings),
-            LinkDecorator::new(program, definition, names),
-        )
     }
 
     /// Print a tree node with the decorators selected by its caller.
@@ -294,25 +288,17 @@ impl Driver {
         tree: &'a Tree,
         node: &T,
         decorators: Decorators<'a>,
+        heading: Option<fmt::Arguments<'_>>,
     ) where
         TreePrinter<'a>: Notate<'a, T>,
     {
+        if let Some(heading) = heading {
+            println!("\n{heading}");
+        }
         TreePrinter::new(tree, names, decorators, false).print(
             node,
             self.print_options,
             &self.arena,
         );
     }
-}
-
-/// Walk contextual definitions with source syntax in dependency order.
-fn written_definitions(
-    program: &LinkedProgram,
-) -> impl Iterator<Item = (Definition, DeclarationSite)> + '_ {
-    program
-        .definitions()
-        .filter_map(|definition| match definition.origin {
-            Origin::Written(site) => Some((definition, site)),
-            Origin::Forwarded { .. } | Origin::MergedModule(_) => None,
-        })
 }

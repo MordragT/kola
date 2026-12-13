@@ -3,7 +3,7 @@ use std::{cell::RefCell, io, rc::Rc, sync::Arc};
 use camino::{Utf8Path, Utf8PathBuf};
 use kola_bindings::{BoundFile, BoundFileProvider};
 use kola_driver::{Driver, Workspace};
-use kola_linker::{LinkError, SourceLinkError, link_entry, link_project};
+use kola_linker::{LinkError, LinkMode, SourceLinkError, link};
 use kola_span::{
     DiagnosticSources, Issue, Report, SourceId,
     io::{FileSystem, MockFileSystem, ReadDir},
@@ -93,17 +93,21 @@ fn linker_requests_each_needed_file_once_and_workspace_reuses_bindings() {
     );
     fs.add_file("/main/used.kl".into(), "{ n = 21 }".into());
     let mut workspace = Workspace::new(fs);
-    let entry = workspace.source_id(Utf8Path::new("/main.kl")).unwrap();
-    let used = workspace.source_id(Utf8Path::new("/main/used.kl")).unwrap();
+    let entry = workspace
+        .register_source(Utf8Path::new("/main.kl"))
+        .unwrap();
+    let used = workspace
+        .register_source(Utf8Path::new("/main/used.kl"))
+        .unwrap();
     let mut files = RecordingBoundFiles {
         workspace,
         requests: Vec::new(),
     };
 
     let mut report = Report::new();
-    let first = link_entry(&mut files, entry, &mut report).unwrap();
+    let first = link(&mut files, entry, LinkMode::Entry, &mut report).unwrap();
     assert_eq!(files.requests, [entry, used]);
-    let second = link_entry(&mut files, entry, &mut report).unwrap();
+    let second = link(&mut files, entry, LinkMode::Entry, &mut report).unwrap();
     assert!(Arc::ptr_eq(
         first.bound().file(used).unwrap(),
         second.bound().file(used).unwrap(),
@@ -116,13 +120,15 @@ fn demanded_missing_import_points_to_its_declaration() {
     let mut fs = MockFileSystem::new();
     fs.add_file("/main.kl".into(), source.into());
     let mut workspace = Workspace::new(fs);
-    let entry = workspace.source_id(Utf8Path::new("/main.kl")).unwrap();
+    let entry = workspace
+        .register_source(Utf8Path::new("/main.kl"))
+        .unwrap();
 
     let mut report = Report::new();
     report.add_issue(Issue::error("Earlier issue", 0));
     let checkpoint = report.checkpoint();
     let Err(LinkError::Source(SourceLinkError::MissingImport { file, loc })) =
-        link_entry(&mut workspace, entry, &mut report)
+        link(&mut workspace, entry, LinkMode::Entry, &mut report)
     else {
         panic!("expected a missing import");
     };
@@ -141,14 +147,18 @@ fn demanded_invalid_file_reports_its_parser_diagnostic() {
     );
     fs.add_file("/main/child.kl".into(), "{ n = }".into());
     let mut workspace = Workspace::new(fs);
-    let entry = workspace.source_id(Utf8Path::new("/main.kl")).unwrap();
+    let entry = workspace
+        .register_source(Utf8Path::new("/main.kl"))
+        .unwrap();
     let child = workspace
-        .source_id(Utf8Path::new("/main/child.kl"))
+        .register_source(Utf8Path::new("/main/child.kl"))
         .unwrap();
 
     let mut report = Report::new();
     let checkpoint = report.checkpoint();
-    let Err(error @ LinkError::Frontend) = link_entry(&mut workspace, entry, &mut report) else {
+    let Err(error @ LinkError::Frontend) =
+        link(&mut workspace, entry, LinkMode::Entry, &mut report)
+    else {
         panic!("expected a reported frontend failure");
     };
     assert!(report.has_messages_since(checkpoint));
@@ -238,9 +248,11 @@ fn project_link_follows_private_imports_in_anonymous_operands() {
     );
     assert_eq!(&*reads.borrow(), &["/main.kl"]);
 
-    let entry = workspace.source_id(Utf8Path::new("/main.kl")).unwrap();
+    let entry = workspace
+        .register_source(Utf8Path::new("/main.kl"))
+        .unwrap();
     let Err(LinkError::Source(SourceLinkError::MissingImport { loc, .. })) =
-        link_project(&mut workspace, entry, &mut Report::new())
+        link(&mut workspace, entry, LinkMode::Project, &mut Report::new())
     else {
         panic!("expected project linking to follow the private import");
     };
@@ -275,9 +287,11 @@ fn project_checks_the_provider_surface_and_compile_checks_used_forwarders() {
         };
         assert_eq!(&*reads.borrow(), expected_reads);
 
-        let entry = workspace.source_id(Utf8Path::new("/main.kl")).unwrap();
+        let entry = workspace
+            .register_source(Utf8Path::new("/main.kl"))
+            .unwrap();
         let Err(LinkError::Source(SourceLinkError::SelectsMissing { loc, .. })) =
-            link_project(&mut workspace, entry, &mut Report::new())
+            link(&mut workspace, entry, LinkMode::Project, &mut Report::new())
         else {
             panic!("expected project linking to check the unused provider value");
         };

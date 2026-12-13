@@ -9,8 +9,8 @@
 //! children and fills the consumer's outstanding value slots with anchored
 //! forwarders. `over` chooses whole submodule winners.
 //!
-//! [`link_project`] checks the entry file and its imports, including the
-//! full provider surface of each `using` composition. [`link_entry`]
+//! [`LinkMode::Project`] checks the entry file and its imports, including the
+//! full provider surface of each `using` composition. [`LinkMode::Entry`]
 //! starts from public `main` and follows the members and contracts it needs.
 //! Both build receivers as needed and order definitions by their dependencies.
 //! A qualified read can use an outstanding value as an assumption while its
@@ -33,7 +33,7 @@ mod surface;
 
 pub use checking::OpenDependency;
 pub use diagnostic::{LinkError, LinkQueryError, SourceLinkError};
-pub use link::{link_entry, link_project};
+pub use link::{LinkMode, link};
 pub use open::{Definition, Part, Target};
 pub use program::LinkedProgram;
 pub use receiver::{At, ExprSite, ModuleMember, Receiver, Root};
