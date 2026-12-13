@@ -2,7 +2,7 @@
 
 use kola_binder::fixture::{Outcome, Pass, Project, ProjectRun, bind_project};
 use kola_binder::*;
-use kola_syntax::fixture::parse_project;
+use kola_parser::fixture::parse_project;
 use kola_tree::{node::*, prelude::*};
 
 /// Bind a single-file fixture through the public binder entry point.
@@ -17,7 +17,7 @@ fn public_private_and_local_shadowing_are_distinct() {
         bind("{ run = helper, private helper = x, f = fn x => let x = x in x, x = 1 }")
             .expect("fixture binds");
     let file = context.entry.unwrap();
-    let source = &program.trees()[&file];
+    let source = program.file(file).unwrap().source();
     let tree = source.root_tree();
     let tree_id = TreeId::new(file, source.root);
     let module = program.module(tree_id).unwrap();
@@ -69,7 +69,7 @@ fn path_heads_depend_on_source_scope_and_operand_position() {
     )
     .expect("fixture binds");
     let file = context.entry.unwrap();
-    let source = &program.trees()[&file];
+    let source = program.file(file).unwrap().source();
     let root = program.module(TreeId::new(file, source.root)).unwrap();
     let paths = |tree: &Tree, module: &ModuleBindings| {
         RelationIds::<ModulePath>::ids(tree)
@@ -104,7 +104,7 @@ fn schemes_bind_types_in_the_body() {
     )
     .expect("fixture binds");
     let file = context.entry.unwrap();
-    let source = &program.trees()[&file];
+    let source = program.file(file).unwrap().source();
     let module = program.module(TreeId::new(file, source.root)).unwrap();
     let tree = source.root_tree();
     let var = RelationIds::<TypeVarBind>::ids(tree).next().unwrap();
@@ -125,16 +125,12 @@ fn schemes_bind_types_in_the_body() {
 /// Independent binding failures are reported together.
 #[test]
 fn binding_errors_preserve_scope_and_source_locations() {
-    let run = bind("{ private x = 1, x = 2, f = fn y => y, g = y, n = super::x }");
+    let run = bind("{ private x = 1, x = 2, f = fn y => y, g = y }");
     assert!(matches!(run.outcome, Outcome::Stopped { partial: None }));
     let report = run.context.report(Pass::Bind).expect("binding ran");
-    assert_eq!(report.diagnostics.len(), 3);
+    assert_eq!(report.diagnostics.len(), 2);
     let messages: Vec<_> = report.diagnostics.iter().map(ToString::to_string).collect();
-    for expected in [
-        "Duplicate declaration",
-        "Unknown value `y`",
-        "no lexical parent",
-    ] {
+    for expected in ["Duplicate declaration", "Unknown value `y`"] {
         assert!(
             messages.iter().any(|message| message.contains(expected)),
             "{messages:?}"
@@ -154,7 +150,7 @@ fn patterns_and_handler_parameters_end_at_their_branch() {
     )
     .expect("fixture binds");
     let file = context.entry.unwrap();
-    let source = &program.trees()[&file];
+    let source = program.file(file).unwrap().source();
     let module = program.module(TreeId::new(file, source.root)).unwrap();
     let tree = source.root_tree();
     let reads = RelationIds::<QualifiedExpr>::ids(tree)
@@ -201,7 +197,7 @@ fn provider_fields_are_deferred_and_namespaces_stay_separate() {
     )
     .expect("fixture binds");
     let file = context.entry.unwrap();
-    let source = &program.trees()[&file];
+    let source = program.file(file).unwrap().source();
     let tree = source.root_tree();
     let module = program.module(TreeId::new(file, source.root)).unwrap();
     let mut reads =
@@ -223,7 +219,7 @@ fn downstream_can_follow_a_private_module_head() {
         bind("{ private module backend = { module io = { n = 1 } }, run = backend::io::n }")
             .expect("fixture binds");
     let file = context.entry.unwrap();
-    let source = &program.trees()[&file];
+    let source = program.file(file).unwrap().source();
     let bindings = program.module(TreeId::new(file, source.root)).unwrap();
 
     let mut reads = TotalRelation::<QualifiedExpr, BoundValue>::rows(bindings.references());
@@ -275,7 +271,7 @@ fn reference_lists_follow_declaration_and_annotation_boundaries() {
     let alias = ModuleName::new(context.names.lookup("alias").unwrap());
     let api = ModuleName::new(context.names.lookup("api").unwrap());
     let module = program
-        .module(TreeId::new(file, program.trees()[&file].root))
+        .module(TreeId::new(file, program.file(file).unwrap().source().root))
         .unwrap();
     let reads = |binding| module.declaration_references(binding).unwrap();
 

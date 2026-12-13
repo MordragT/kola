@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, ops::ControlFlow};
 
-use kola_binder::{BoundType, BoundValue, ModuleBindings, ReferenceId};
+use kola_bindings::{BoundType, BoundValue, ModuleBindings, ReferenceId};
 use kola_ir::prelude::{Id as InstrId, instr as ir, *};
 use kola_linker::{Definition, Target};
 use kola_tree::prelude::{Id as TreeId, *};

@@ -7,7 +7,7 @@ use std::{
     io::{self, Write},
 };
 
-use crate::{Loc, Located, SourceManager};
+use crate::{DiagnosticSources, Loc, Located, source::AriadneSources};
 
 /// Saved lengths of a report's issue and diagnostic lists.
 ///
@@ -19,7 +19,7 @@ pub struct ReportCheckpoint {
 }
 
 /// Collects source diagnostics and standalone issues for later rendering.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub issues: Vec<Issue>,
     pub diagnostics: Vec<Diagnostic>,
@@ -40,6 +40,11 @@ impl Report {
             issues: self.issues.len(),
             diagnostics: self.diagnostics.len(),
         }
+    }
+
+    /// Return whether any issues or diagnostics were added after a checkpoint.
+    pub fn has_messages_since(&self, checkpoint: ReportCheckpoint) -> bool {
+        self.issues.len() > checkpoint.issues || self.diagnostics.len() > checkpoint.diagnostics
     }
 
     /// Removes diagnostics and issues in the range [from, to), keeping everything before `from`
@@ -119,7 +124,7 @@ impl Report {
     }
 
     /// Write the issues first, then render the diagnostics using the supplied sources.
-    pub fn write(self, mut w: impl Write, cache: &SourceManager) -> io::Result<()> {
+    pub fn write(self, mut w: impl Write, cache: &impl DiagnosticSources) -> io::Result<()> {
         for issue in self.issues {
             issue.write(&mut w)?;
         }
@@ -129,13 +134,30 @@ impl Report {
         Ok(())
     }
 
+    /// Render and clear the messages while retaining the report's storage.
+    pub fn drain_to(
+        &mut self,
+        mut w: impl Write,
+        sources: &impl DiagnosticSources,
+    ) -> io::Result<()> {
+        let issues = self.issues.drain(..);
+        let diagnostics = self.diagnostics.drain(..);
+        for issue in issues {
+            issue.write(&mut w)?;
+        }
+        for diagnostic in diagnostics {
+            diagnostic.write(&mut w, sources)?;
+        }
+        Ok(())
+    }
+
     /// Prints the report to the standard output.
-    pub fn print(self, cache: &SourceManager) -> io::Result<()> {
+    pub fn print(self, cache: &impl DiagnosticSources) -> io::Result<()> {
         self.write(io::stdout(), cache)
     }
 
     /// Prints the report to the standard error output.
-    pub fn eprint(self, cache: &SourceManager) -> io::Result<()> {
+    pub fn eprint(self, cache: &impl DiagnosticSources) -> io::Result<()> {
         self.write(io::stderr(), cache)
     }
 }
@@ -468,18 +490,18 @@ impl Diagnostic {
     }
 
     /// Writes the diagnostic to the specified writer.
-    pub fn write(self, w: impl Write, cache: &SourceManager) -> io::Result<()> {
+    pub fn write(self, w: impl Write, cache: &impl DiagnosticSources) -> io::Result<()> {
         let report = ariadne::Report::from(self);
-        report.write(cache, w)
+        report.write(AriadneSources(cache), w)
     }
 
     /// Prints the diagnostic to the standard output.
-    pub fn print(self, cache: &SourceManager) -> io::Result<()> {
+    pub fn print(self, cache: &impl DiagnosticSources) -> io::Result<()> {
         self.write(io::stdout(), cache)
     }
 
     /// Prints the diagnostic to the standard error output.
-    pub fn eprint(self, cache: &SourceManager) -> io::Result<()> {
+    pub fn eprint(self, cache: &impl DiagnosticSources) -> io::Result<()> {
         self.write(io::stderr(), cache)
     }
 }

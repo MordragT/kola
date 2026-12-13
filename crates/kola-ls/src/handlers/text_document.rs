@@ -1,6 +1,7 @@
 use kola_interner::StrInterner;
-use kola_span::{Report, Source, SourceManager};
-use kola_syntax::parser::{ParseInput, parse};
+use kola_lexer::lex_file;
+use kola_parser::parser::{ParseInput, parse};
+use kola_span::{Report, Source, SourcePaths};
 use tower_lsp_server::ls_types as ls;
 
 use crate::{server::Server, utils};
@@ -15,32 +16,24 @@ async fn on_enter(server: &Server, uri: ls::Uri, version: i32, text: String) {
         return;
     };
 
-    // `Source` is `ariadne::Source<&'static str>`, so the document text has to
-    // outlive the request. The leaked buffer remains for the process lifetime.
-    let text: &'static str = Box::leak(text.into_boxed_str());
     let source = Source::from(text);
-
-    // Lexing and parsing are synchronous, and `SourceManager` is not `Send`, so
-    // the whole compile step is scoped to drop before any `.await`.
     let (report, parse_output) = {
-        // Tokenizing resolves imports through the source manager's filesystem.
-        // This filesystem contains only the submitted buffer, which may be unsaved.
-        let mut source_manager = SourceManager::from_memory([(path.as_path(), text)]);
-        let mut interner = StrInterner::default();
+        let mut paths = SourcePaths::default();
+        let file = paths.intern(path.as_path());
         let mut report = Report::new();
-
-        match kola_syntax::lexer::try_tokenize(&mut source_manager, path.as_path()) {
-            Ok(output) => {
-                let source_id = output.root_id;
-                let tokens = output.token_map[&source_id].clone();
-                let parse_output = parse(
-                    ParseInput::new(source_id, tokens, &mut interner),
-                    &mut report,
-                );
-                (report, Some(parse_output))
-            }
-            Err(err) => (err, None),
-        }
+        let tokens = lex_file(file, source.text(), &mut report);
+        let parsed = if report.is_empty() {
+            let mut names = StrInterner::default();
+            let mut parsed = parse(
+                ParseInput::new(file, tokens, &mut names, &mut paths),
+                &mut report,
+            );
+            report.append(std::mem::take(&mut parsed.recovered));
+            Some(parsed)
+        } else {
+            None
+        };
+        (report, parsed)
     };
 
     if !report.is_empty() {

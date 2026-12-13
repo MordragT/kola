@@ -1,7 +1,7 @@
 //! Parse and bind an in-memory project.
 
-use kola_syntax::fixture::parse_project;
-pub use kola_syntax::fixture::{Outcome, Pass, Project, ProjectRun};
+use kola_parser::fixture::parse_project;
+pub use kola_parser::fixture::{Outcome, Pass, Project, ProjectRun};
 
 use crate::{Binder, BoundProgram};
 

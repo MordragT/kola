@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{bind, build_linker, module_expr_site};
+use common::{bind, link, link_source, module_expr_site};
 use kola_binder::{DeclarationSite, ReferenceId, TreeId};
 use kola_interner::StrInterner;
 use kola_linker::fixture::{Project, link_project};
@@ -22,15 +22,15 @@ struct Example {
 
 impl Example {
     /// Identify the handwritten bodies and the two distinct backend literals from syntax.
-    fn build() -> (Linker, Self, StrInterner) {
-        let (linker, entry, mut names) = build_linker(
+    fn build() -> (LinkedProgram, Self, StrInterner) {
+        let (program, entry, mut names) = link_source(
             "{
             module base = { module backend = { n = 1 }, run = backend::n },
             module dev = { module backend = { n = 2 } } over base,
             main = dev::run,
         }",
         );
-        let bound = linker.bound();
+        let bound = program.bound();
         let base_expr = module_expr_site(bound, entry, ModuleName::new(names.intern("base")));
         let dev_expr = module_expr_site(bound, entry, ModuleName::new(names.intern("dev")));
         let literal = |expr: ExprSite| {
@@ -59,16 +59,16 @@ impl Example {
             dev_backend: backend_in(replacement),
             n: ValueName::new(names.intern("n")),
         };
-        (linker, example, names)
+        (program, example, names)
     }
 
     /// Check the exact written target and receiver of every concrete read in the fixture.
     fn check(
         &self,
-        linker: &Linker,
+        program: &LinkedProgram,
         mut reads: impl FnMut(DeclarationSite, Receiver) -> Vec<(ReferenceId, Target)>,
     ) {
-        let tree = linker.bound().tree(self.entry);
+        let tree = program.bound().tree(self.entry);
         let ModuleExpr::Merge(id) = *tree.get(self.dev_expr.node) else {
             panic!("expected override")
         };
@@ -84,7 +84,7 @@ impl Example {
         assert_eq!(base_id, dev_id);
         for (target, backend) in [(base_n, self.base_backend), (dev_n, self.dev_backend)] {
             let n =
-                linker.bound().module(backend).unwrap().declarations.values[&self.n].declaration;
+                program.bound().module(backend).unwrap().declarations.values[&self.n].declaration;
             assert_eq!(
                 target,
                 Definition {
@@ -104,29 +104,19 @@ impl Example {
     }
 }
 
-/// Qualified reads work after constructing the named composition.
-#[test]
-fn open_selects_the_winning_backend() {
-    let (linker, example, _) = Example::build();
-    example.check(&linker, |site, receiver| {
-        linker.open(site, receiver, Part::Implementation).unwrap()
-    });
-}
-
 /// A successful whole-program resolve must publish the same answers without manual preparation.
 #[test]
 fn resolve_publishes_both_receivers() {
-    let (linker, example, _) = Example::build();
-    let program = linker.resolve(example.entry.file).unwrap();
-    assert_eq!(program.entry, Receiver::Literal(example.entry));
+    let (program, example, _) = Example::build();
+    assert_eq!(program.entry(), Receiver::Literal(example.entry));
     assert_eq!(
         program.entry_definition(),
         Some(Definition {
             origin: Origin::Written(example.main),
-            receiver: program.entry,
+            receiver: program.entry(),
         })
     );
-    example.check(&program.linker, |site, receiver| {
+    example.check(&program, |site, receiver| {
         program
             .reads(
                 Definition {
@@ -164,9 +154,8 @@ fn decorator_prints_the_effective_target() {
     use kola_print::prelude::*;
     use kola_tree::print::{Decorators, TreePrinter};
 
-    let (linker, example, names) = Example::build();
-    let changed = linker.receiver_of(example.dev_expr).unwrap();
-    let program = linker.resolve(example.entry.file).unwrap();
+    let (program, example, names) = Example::build();
+    let changed = program.receiver_of(example.dev_expr).unwrap();
     let tree = program.bound().tree(example.run.tree);
     let Bind::Value(run) = example.run.node else {
         panic!("expected a value definition");
@@ -200,45 +189,14 @@ fn decorator_prints_the_effective_target() {
     }
 }
 
-/// A qualified read can select a provided field from an open module. Private fields stay hidden.
-#[test]
-fn concrete_reads_select_public_winners_in_open_modules() {
-    let (linker, entry, mut names) = build_linker(
-        "{
-        module api = { module child = { n = 1, missing : Num }, private hidden = 1 },
-        a = api::child::n, b = api::hidden,
-    }",
-    );
-    let root = Receiver::Literal(entry);
-    let read = |name| {
-        let header = &linker.bound().module(entry).unwrap().declarations.values[&name];
-        linker.open(
-            entry.site(Bind::Value(header.declaration)),
-            root,
-            Part::Implementation,
-        )
-    };
-    assert!(matches!(
-        read(ValueName::new(names.intern("a"))),
-        Ok(ref reads) if matches!(reads.as_slice(), [(_, Target::Definition(_))])
-    ));
-    assert!(matches!(
-        read(ValueName::new(names.intern("b"))),
-        Err(LinkError::Source(SourceLinkError::SelectsMissing {
-            at: At::Terminal(_),
-            key: AnyName::Value(_),
-            ..
-        }))
-    ));
-}
-
 /// Checking an unused named source follows dependencies through its private declarations.
 #[test]
 fn unused_named_module_rejects_contextual_cycle() {
-    let (linker, entry, _) =
-        build_linker("{ main = 0, module broken = { private x = y, private y = x } }");
-    let Err(LinkError::Source(SourceLinkError::DependencyCycle { path, .. })) =
-        linker.resolve(entry.file)
+    let (bound, entry, _) = bind(
+        "{ main = 0, module broken = { private x = y, private y = x } }",
+        &[],
+    );
+    let Err(LinkError::Source(SourceLinkError::DependencyCycle { path, .. })) = link(bound, entry)
     else {
         panic!("expected the cycle in broken");
     };
@@ -257,11 +215,14 @@ fn anonymous_intermediate_is_only_checked_at_its_enclosing_boundary() {
         format!("{{ {parts}, module fixed = {{ x = 1 }} over (a with b), main = fixed::y }}");
     link_project(&Project::new("test.kl", &source)).expect("the override repairs the cycle");
 
-    let (linker, entry, _) = build_linker(&format!(
-        "{{ {parts}, module intermediate = a with b, module fixed = {{ x = 1 }} over intermediate, main = 0 }}"
-    ));
+    let (bound, entry, _) = bind(
+        &format!(
+            "{{ {parts}, module intermediate = a with b, module fixed = {{ x = 1 }} over intermediate, main = 0 }}"
+        ),
+        &[],
+    );
     assert!(matches!(
-        linker.resolve(entry.file),
+        link(bound, entry),
         Err(LinkError::Source(SourceLinkError::DependencyCycle { .. }))
     ));
 }
@@ -269,10 +230,12 @@ fn anonymous_intermediate_is_only_checked_at_its_enclosing_boundary() {
 /// A using-provider has its own effective boundary even when nothing is forwarded.
 #[test]
 fn unused_provider_still_checks_its_winners() {
-    let (linker, entry, _) =
-        build_linker("{ module app = {} using { unused = unused }, main = 0 }");
+    let (bound, entry, _) = bind(
+        "{ module app = {} using { unused = unused }, main = 0 }",
+        &[],
+    );
     assert!(matches!(
-        linker.resolve(entry.file),
+        link(bound, entry),
         Err(LinkError::Source(SourceLinkError::DependencyCycle { .. }))
     ));
 }
@@ -332,8 +295,7 @@ fn entry_file_checks_its_own_declarations() {
         origin: Origin::Written(entry.site(Bind::Value(main))),
         receiver: Receiver::Literal(entry),
     };
-    let Err(LinkError::Source(SourceLinkError::DependencyCycle { path, .. })) =
-        Linker::new(bound).unwrap().resolve(entry.file)
+    let Err(LinkError::Source(SourceLinkError::DependencyCycle { path, .. })) = link(bound, entry)
     else {
         panic!("expected entry-file cycle");
     };
@@ -358,69 +320,11 @@ fn imported_file_checks_unused_private_declarations() {
         origin: Origin::Written(tree.site(Bind::Value(hidden))),
         receiver: Receiver::Literal(tree),
     };
-    let Err(LinkError::Source(SourceLinkError::DependencyCycle { path, .. })) =
-        Linker::new(bound).unwrap().resolve(entry.file)
+    let Err(LinkError::Source(SourceLinkError::DependencyCycle { path, .. })) = link(bound, entry)
     else {
         panic!("expected private cycle in imported file");
     };
     assert_eq!(path, [definition, definition]);
-}
-
-/// Both missing intermediate and outstanding final segments identify the written use.
-#[test]
-fn qualified_reads_report_failed_segments() {
-    let (linker, entry, mut names) = build_linker(
-        "{ module api = { ready = 1, required : Num },
-           module caller = { via = api::child::n, direct = api::ready + api::required } }",
-    );
-    let api = module_expr_site(linker.bound(), entry, ModuleName::new(names.intern("api")));
-    let receiver = linker.receiver_of(api).unwrap();
-    let caller = module_expr_site(
-        linker.bound(),
-        entry,
-        ModuleName::new(names.intern("caller")),
-    );
-    let Receiver::Literal(caller) = linker.receiver_of(caller).unwrap() else {
-        panic!("expected literal caller");
-    };
-    let site_for = |name| {
-        let header = &linker.bound().module(caller).unwrap().declarations.values[&name];
-        caller.site(Bind::Value(header.declaration))
-    };
-    let direct = site_for(ValueName::new(names.intern("direct")));
-    let reads = &linker
-        .bound()
-        .declaration_references(direct)
-        .unwrap()
-        .implementation;
-    let [_, second] = reads.as_slice() else {
-        panic!("expected two qualified reads")
-    };
-    assert!(matches!(
-        linker.open(direct, Receiver::Literal(caller), Part::Implementation),
-        Err(LinkError::Source(SourceLinkError::SelectsOutstanding {
-            at: At::Terminal(site), receiver: actual, key, ..
-        })) if site == caller.site(*second) && actual == receiver
-            && key == ValueName::new(names.intern("required")).into()
-    ));
-
-    let via = site_for(ValueName::new(names.intern("via")));
-    let reads = &linker
-        .bound()
-        .declaration_references(via)
-        .unwrap()
-        .implementation;
-    let [ReferenceId::Value(id)] = reads.as_slice() else {
-        panic!("expected a qualified value");
-    };
-    let path = caller.site(linker.bound().node(caller.site(*id)).module_path.unwrap());
-    assert!(matches!(
-        linker.open(via, Receiver::Literal(caller), Part::Implementation),
-        Err(LinkError::Source(SourceLinkError::SelectsMissing {
-            at: At::Segment { path: actual_path, index: 1 }, receiver: actual, key, ..
-        })) if actual_path == path && actual == receiver
-            && key == ModuleName::new(names.intern("child")).into()
-    ));
 }
 
 /// Open library reads retain symbolic annotations, and lexical aliases print their receiver.
@@ -439,7 +343,7 @@ fn decorator_prints_symbolic_reads_and_operand_targets() {
     let entry = bound.root(context.entry.unwrap()).unwrap();
     let [api, alias] = ["api", "alias"]
         .map(|name| module_expr_site(bound, entry, ModuleName::new(names.intern(name))));
-    let api = program.linker.receiver_of(api).unwrap();
+    let api = program.receiver_of(api).unwrap();
     let arena = Bump::new();
     for (name, expected) in [
         ("answer", "assumption required"),
@@ -465,7 +369,10 @@ fn decorator_prints_symbolic_reads_and_operand_targets() {
     }
 
     let definition = program
-        .winner(program.entry, ModuleName::new(names.intern("alias")).into())
+        .winner(
+            program.entry(),
+            ModuleName::new(names.intern("alias")).into(),
+        )
         .unwrap();
     let decorator = LinkDecorator::new(&program, definition, &names);
     let printer = TreePrinter::new(

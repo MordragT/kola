@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use kola_binder::DeclarationSite;
+use kola_bindings::DeclarationSite;
 use kola_builtins::BuiltinLexicon;
 use kola_interner::{StrInterner, ext::InternerExt};
-use kola_linker::{Definition, Origin, Part, Receiver, ResolvedProgram, Root};
+use kola_linker::{Definition, LinkedProgram, Origin, Part, Receiver, Root};
 use kola_span::{Diagnostic, IntoDiagnostic, Loc, Report};
 use kola_subst::Substitutable;
 use kola_tree::prelude::*;
@@ -60,7 +60,7 @@ impl TypedProgram {
 /// Only the entry receiver's public `main` gets entry-point effect handling.
 /// Use the report to determine whether the returned results are complete and valid.
 pub fn type_check(
-    program: &ResolvedProgram,
+    program: &LinkedProgram,
     str_interner: &mut StrInterner,
     lexicon: &BuiltinLexicon,
     report: &mut Report,
@@ -80,7 +80,7 @@ pub fn type_check(
 
 /// Owns the inference results and shared class constraints for a single program.
 struct ProgramTyper<'a> {
-    program: &'a ResolvedProgram,
+    program: &'a LinkedProgram,
     entry: Option<Definition>,
     results: TypedProgram,
     class_env: TypeClassEnv,
@@ -131,7 +131,7 @@ impl ProgramTyper<'_> {
             Origin::Written(site) => site,
             Origin::MergedModule(_) => unreachable!("generated modules have no definition to type"),
             Origin::Forwarded { provider, key } => {
-                let target = self.program.linker.forward_target(provider, key);
+                let target = self.program.forward_target(provider, key);
                 let scheme = self
                     .results
                     .scheme(target)

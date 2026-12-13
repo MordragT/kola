@@ -7,7 +7,7 @@ use camino::Utf8PathBuf;
 use kola_span::io::RealFileSystem;
 use std::io;
 
-use kola_driver::Driver;
+use kola_driver::{Driver, Workspace};
 
 #[derive(Debug, clap::Parser)]
 #[command(author, version, about, long_about = None)]
@@ -18,14 +18,36 @@ pub struct Cli {
 
 #[derive(clap::Subcommand, Debug)]
 pub enum Cmd {
-    Parse { path: Utf8PathBuf },
-    Bind { path: Utf8PathBuf },
-    Link { path: Utf8PathBuf },
-    TypeCheck { path: Utf8PathBuf },
-    Compile { path: Utf8PathBuf },
-    Run { path: Utf8PathBuf },
-    Test { path: Utf8PathBuf },
-    Doc { path: Utf8PathBuf },
+    Lex {
+        #[arg(required = true)]
+        paths: Vec<Utf8PathBuf>,
+    },
+    Parse {
+        #[arg(required = true)]
+        paths: Vec<Utf8PathBuf>,
+    },
+    Bind {
+        #[arg(required = true)]
+        paths: Vec<Utf8PathBuf>,
+    },
+    Link {
+        path: Utf8PathBuf,
+    },
+    TypeCheck {
+        path: Utf8PathBuf,
+    },
+    Compile {
+        path: Utf8PathBuf,
+    },
+    Run {
+        path: Utf8PathBuf,
+    },
+    Test {
+        path: Utf8PathBuf,
+    },
+    Doc {
+        path: Utf8PathBuf,
+    },
 }
 
 fn main() -> io::Result<()> {
@@ -38,26 +60,28 @@ fn main() -> io::Result<()> {
 
     let cli: Cli = clap::Parser::parse();
 
-    let mut driver = Driver::new(RealFileSystem);
+    let mut driver = Driver::default();
+    let mut workspace = Workspace::new(RealFileSystem);
 
     match cli.command {
-        Cmd::Parse { path } => {
-            driver.parse(path)?;
+        Cmd::Lex { paths } => driver.lex(&mut workspace, paths)?,
+        Cmd::Parse { paths } => {
+            driver.parse(&mut workspace, paths)?;
         }
-        Cmd::Bind { path } => {
-            driver.bind(path)?;
+        Cmd::Bind { paths } => {
+            driver.bind(&mut workspace, paths)?;
         }
         Cmd::Link { path } => {
-            driver.link(path)?;
+            driver.link(&mut workspace, path)?;
         }
         Cmd::TypeCheck { path } => {
-            driver.type_check(path)?;
+            driver.type_check(&mut workspace, path)?;
         }
         Cmd::Compile { path } => {
-            driver.compile(path)?;
+            driver.compile(&mut workspace, path)?;
         }
         Cmd::Run { path } => {
-            driver.run(path)?;
+            driver.run(workspace, path)?;
         }
         Cmd::Test { path } => {
             todo!()

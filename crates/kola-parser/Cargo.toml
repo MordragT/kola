@@ -1,5 +1,5 @@
 [package]
-name = "kola-syntax"
+name = "kola-parser"
 version = "0.1.0"
 edition = "2024"
 
@@ -7,17 +7,15 @@ edition = "2024"
 fixture = ["dep:kola-fixture"]
 
 [dependencies]
+kola-lexer.workspace = true
 kola-fixture = { workspace = true, optional = true }
 kola-tree.workspace = true
 kola-combinators.workspace = true
-kola-print.workspace = true
 kola-span.workspace = true
 kola-interner.workspace = true
-thiserror.workspace = true
-unscanny.workspace = true
-derive_more.workspace = true
-pastey.workspace = true
-serde.workspace = true
-camino.workspace = true
 unescaper = "0.2"
-indexmap.workspace = true
+derive_more.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+camino.workspace = true

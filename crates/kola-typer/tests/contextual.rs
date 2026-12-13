@@ -1,7 +1,7 @@
 //! Exercise contextual type checking through parsing, binding, and linking.
 
 use kola_interner::StrInterner;
-use kola_linker::{Origin, Receiver, ResolvedProgram, Root};
+use kola_linker::{LinkedProgram, Origin, Receiver, Root};
 use kola_tree::node::{Bind, ModuleName, ValueName};
 use kola_typer::fixture::{CheckedProject, Outcome, Pass, Project, ProjectRun, type_check_project};
 use kola_types::types::{MonoType, PolyType};
@@ -79,7 +79,7 @@ fn inherited_annotation_is_checked_in_the_effective_receiver() {
         [&ModuleName::new(names.lookup("changed").unwrap())]
         .declaration;
     let expr = program.bound().module_value(entry.site(changed));
-    let receiver = program.linker.receiver_of(expr).unwrap();
+    let receiver = program.receiver_of(expr).unwrap();
     let key = ValueName::new(names.lookup("result").unwrap()).into();
     let definition = program.winner(receiver, key).unwrap();
     let Origin::Written(site) = definition.origin else {
@@ -120,9 +120,9 @@ fn inherited_annotation_accepts_a_compatible_override() {
 }
 
 /// Resolve a named module from the fixture's entry surface.
-fn named_receiver(program: &ResolvedProgram, names: &StrInterner, name: &str) -> Receiver {
+fn named_receiver(program: &LinkedProgram, names: &StrInterner, name: &str) -> Receiver {
     let key = ModuleName::new(names.lookup(name).unwrap());
-    let winner = program.winner(program.entry, key.into()).unwrap();
+    let winner = program.winner(program.entry(), key.into()).unwrap();
     let Origin::Written(site) = winner.origin else {
         panic!("expected written module")
     };
@@ -130,7 +130,7 @@ fn named_receiver(program: &ResolvedProgram, names: &StrInterner, name: &str) ->
         panic!("expected module binding")
     };
     let expr = program.bound().module_value(site.tree.site(id));
-    program.linker.receiver_of(expr).unwrap()
+    program.receiver_of(expr).unwrap()
 }
 
 /// The open source reads its promise and the filled receiver reads the winner.

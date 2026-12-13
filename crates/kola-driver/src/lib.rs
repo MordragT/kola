@@ -1,248 +1,244 @@
 //! Run Kola compiler stages on a project entry file.
 //!
-//! [`Driver`] owns the interner, builtin lexicon, and printing options for CLI
-//! invocations. Each invocation supplies the compiler passes with a source
-//! manager and a shared diagnostic report.
+//! [`Driver`] selects and prints compiler stages. A [`Workspace`] owns
+//! the sources, name table, and cached bindings used by those stages.
 //!
-//! [`Driver::parse`], [`Driver::bind`], [`Driver::link`], and [`Driver::type_check`]
-//! print the corresponding representation. [`Driver::compile`] prints executable
-//! IR, and [`Driver::run`] evaluates the public entry point.
+//! `lex`, `parse`, and `bind` inspect explicitly supplied files.
+//! `link` and `type-check` inspect their reachable project.
+//! `compile` and `run` start from the public entry point.
+
+mod workspace;
 
 use std::{io, sync::Arc};
 
 use camino::Utf8Path;
-use kola_binder::{Binder, BoundProgram, DeclarationSite, TreeId, print::BindingDecorator};
-use kola_builtins::BuiltinLexicon;
+use kola_binder::print::BindingDecorator;
+use kola_bindings::{BoundProgram, DeclarationSite, TreeId};
 
 use kola_interner::StrInterner;
 use kola_ir::print::render_ir;
-use kola_linker::{Definition, Linker, Origin, ResolvedProgram, print::LinkDecorator};
-use kola_lowerer::module::{Program, lower};
+use kola_lexer::token::TokenPrinter;
+use kola_linker::{Definition, LinkedProgram, Origin, print::LinkDecorator};
+use kola_lowerer::module::Program;
 use kola_machine::machine::{Ctx, Machine};
 use kola_print::{PrintOptions, prelude::*};
 use kola_runtime::heap::Heap;
-use kola_span::{Issue, Report, SourceId, SourceManager, io::FileSystem};
-use kola_syntax::{
-    lexer::{TokenOutput, tokenize},
-    parser::{ParseInput, ParseOutput, parse},
-    token::TokenPrinter,
-};
+use kola_span::{DiagnosticSources, Issue, Source, SourceId};
 use kola_tree::{
     prelude::Tree,
     print::{Decorators, TreePrinter},
     source::TreeMap,
 };
-use kola_typer::{
-    driver::{TypedProgram, type_check},
-    print::TypeDecorator,
-};
+pub use workspace::Workspace;
 
-/// Runs the compiler stages and evaluator for CLI commands.
-///
-/// The stage methods return `Ok(Some(output))` on success and `Ok(None)` after
-/// reporting a compiler failure. I/O errors from canonicalizing the entry path
-/// or writing diagnostics are returned as `Err`.
+use kola_typer::{driver::TypedProgram, print::TypeDecorator};
+
+/// Runs compiler commands and owns their reusable print storage.
+#[derive(Default)]
 pub struct Driver {
-    io: Arc<dyn FileSystem>,
-    arena: Bump,
-    str_interner: StrInterner,
-    lexicon: BuiltinLexicon,
     print_options: PrintOptions,
+    arena: Bump,
 }
 
 impl Driver {
-    /// Create a driver with the filesystem used to load project sources.
-    ///
-    /// Command methods canonicalize the entry path on the host filesystem before
-    /// passing it to the source manager.
-    pub fn new(io: impl FileSystem + 'static) -> Self {
-        let mut str_interner = StrInterner::default();
-        let lexicon = BuiltinLexicon::new(&mut str_interner);
-
-        Self {
-            io: Arc::new(io),
-            arena: Bump::new(),
-            str_interner,
-            lexicon,
-            print_options: PrintOptions::default(),
-        }
-    }
-
-    /// Parse the project from its entry file and print the tokens and syntax trees.
-    pub fn parse(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<TreeMap>> {
-        self.with_report(path.as_ref(), |driver, path, sources, report| {
-            driver
-                .parse_files(path, sources, report, true)
-                .map(|(trees, _)| trees)
+    /// Print tokens for the requested files.
+    pub fn lex(
+        &mut self,
+        workspace: &mut Workspace,
+        paths: impl IntoIterator<Item = impl AsRef<Utf8Path>>,
+    ) -> io::Result<()> {
+        self.for_files(workspace, paths, |driver, workspace, file| {
+            if let Some(source) = Self::read_source(workspace, file) {
+                driver.print_tokens(&workspace.lex(file, source.text()));
+            }
         })
     }
 
-    /// Bind the project and print its lexical bindings.
-    pub fn bind(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<BoundProgram>> {
-        self.with_report(path.as_ref(), |driver, path, sources, report| {
-            driver
-                .bind_files(path, sources, report, true)
-                .map(|(bound, _)| bound)
-        })
+    /// Print tokens and syntax for the requested files.
+    pub fn parse(
+        &mut self,
+        workspace: &mut Workspace,
+        paths: impl IntoIterator<Item = impl AsRef<Utf8Path>>,
+    ) -> io::Result<TreeMap> {
+        let mut trees = TreeMap::new();
+        self.for_files(workspace, paths, |driver, workspace, file| {
+            if let Some(tree) = driver.lex_and_print(workspace, file) {
+                let root = tree.root_tree();
+                driver.print_tree(workspace.names(), root, &root.root_id(), Decorators::new());
+                trees.insert(file, tree);
+            }
+        })?;
+        Ok(trees)
+    }
+
+    /// Print bindings for the requested files without following their imports.
+    pub fn bind(
+        &mut self,
+        workspace: &mut Workspace,
+        paths: impl IntoIterator<Item = impl AsRef<Utf8Path>>,
+    ) -> io::Result<BoundProgram> {
+        let mut bound = BoundProgram::default();
+        self.for_files(workspace, paths, |driver, workspace, file| {
+            if bound.file(file).is_none()
+                && let Some(file) = workspace.bind(file)
+            {
+                for (id, bindings) in file.modules() {
+                    let tree = &file.source().trees[&id.module];
+                    let decorator = BindingDecorator(bindings);
+                    driver.print_tree(
+                        workspace.names(),
+                        tree,
+                        &tree.root_id(),
+                        Decorators::new().with(&decorator),
+                    );
+                }
+                bound.insert(file);
+            }
+        })?;
+        Ok(bound)
     }
 
     /// Link the project and print its contextual declarations.
-    pub fn link(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<ResolvedProgram>> {
-        self.with_report(path.as_ref(), |driver, path, sources, report| {
-            driver.link_files(path, sources, report, true)
+    pub fn link(
+        &mut self,
+        workspace: &mut Workspace,
+        path: impl AsRef<Utf8Path>,
+    ) -> io::Result<Option<LinkedProgram>> {
+        self.command(workspace, path.as_ref(), |driver, workspace, entry| {
+            let program = workspace.link(entry, true)?;
+            driver.print_linked_declarations(workspace.names(), &program);
+            Some(program)
         })
     }
 
-    /// Link and type-check the project from its entry file, then print its typed declarations.
-    pub fn type_check(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<TypedProgram>> {
-        self.with_report(path.as_ref(), |driver, path, sources, report| {
-            let program = driver.link_files(path, sources, report, false)?;
-            driver.type_check_program(&program, report, true)
+    /// Link and type-check the whole project, then print its typed declarations.
+    pub fn type_check(
+        &mut self,
+        workspace: &mut Workspace,
+        path: impl AsRef<Utf8Path>,
+    ) -> io::Result<Option<TypedProgram>> {
+        self.command(workspace, path.as_ref(), |driver, workspace, entry| {
+            let program = workspace.link(entry, true)?;
+            let typed = workspace.type_check(&program)?;
+            driver.print_typed_declarations(workspace.names(), &program, &typed);
+            Some(typed)
         })
     }
 
-    /// Compile the project from its entry file and print the IR for its public `main`.
-    pub fn compile(&mut self, path: impl AsRef<Utf8Path>) -> io::Result<Option<Program>> {
-        self.with_report(path.as_ref(), |driver, path, sources, report| {
-            driver.compile_files(path, sources, report, true)
+    /// Compile the public entry point and print its executable IR.
+    pub fn compile(
+        &mut self,
+        workspace: &mut Workspace,
+        path: impl AsRef<Utf8Path>,
+    ) -> io::Result<Option<Program>> {
+        self.command(workspace, path.as_ref(), |driver, workspace, entry| {
+            let program = workspace.compile(entry)?;
+            println!(
+                "{}\n{}",
+                "Intermediate Representation".bold().bright_white(),
+                render_ir(
+                    &program.ir,
+                    &driver.arena,
+                    workspace.names(),
+                    driver.print_options
+                ),
+            );
+            Some(program)
         })
     }
 
-    /// Compile and evaluate the public entry point.
-    ///
-    /// Prints the execution result on success. A reported compiler or runtime
-    /// failure also returns `Ok(())`. Uses the same I/O error convention as the
-    /// other [`Driver`] commands.
-    pub fn run(mut self, path: impl AsRef<Utf8Path>) -> io::Result<()> {
-        let path = path.as_ref().canonicalize_utf8()?;
-        let Some(Program { ir }) = self.with_report(&path, |driver, path, sources, report| {
-            driver.compile_files(path, sources, report, false)
-        })?
+    /// Compile and evaluate the public entry point, consuming the workspace.
+    pub fn run(&mut self, mut workspace: Workspace, path: impl AsRef<Utf8Path>) -> io::Result<()> {
+        let Some((Program { ir }, path)) =
+            self.command(&mut workspace, path.as_ref(), |_, workspace, entry| {
+                let program = workspace.compile(entry)?;
+                Some((program, workspace.path(entry).to_owned()))
+            })?
         else {
             return Ok(());
         };
 
-        let context = Ctx::new(ir, self.lexicon, path.parent().unwrap());
+        let (names, lexicon) = workspace.into_runtime_parts();
+        let context = Ctx::new(ir, lexicon, path.parent().unwrap());
         let mut machine = Machine::new(context);
-
-        let mut heap = Heap::new(self.str_interner);
-
+        let mut heap = Heap::new(names);
         match machine.run(&mut heap) {
-            Ok(value) => {
-                println!("\nExecution result: {}", heap.with(&value))
-            }
+            Ok(value) => println!("\nExecution result: {}", heap.with(&value)),
             Err(e) => eprintln!("\nRuntime error: {}", e),
         }
-
         Ok(())
     }
 
-    /// Give one invocation a source manager and a report shared by its stages.
-    fn with_report<T>(
+    fn command<T>(
         &mut self,
+        workspace: &mut Workspace,
         path: &Utf8Path,
-        stages: impl FnOnce(&mut Self, &Utf8Path, &mut SourceManager, &mut Report) -> Option<T>,
+        stages: impl FnOnce(&Self, &mut Workspace, SourceId) -> Option<T>,
     ) -> io::Result<Option<T>> {
-        let path = path.canonicalize_utf8()?;
-        let mut sources = SourceManager::new(Arc::clone(&self.io));
-        let mut report = Report::new();
-        let result = stages(self, &path, &mut sources, &mut report);
-        if !report.is_empty() {
-            report.eprint(&sources)?;
-        }
+        self.arena.reset();
+        let entry = workspace.source_id(path)?;
+        let result = stages(self, workspace, entry);
+        workspace.render_report()?;
         Ok(result)
     }
 
-    /// Parse the entry file and its imports, stopping the pipeline on diagnostics.
-    fn parse_files(
+    fn for_files(
         &mut self,
-        path: &Utf8Path,
-        sources: &mut SourceManager,
-        report: &mut Report,
-        print: bool,
-    ) -> Option<(TreeMap, SourceId)> {
-        let TokenOutput { root_id, token_map } = tokenize(sources, path, report);
-        if print {
-            for tokens in token_map.values() {
-                TokenPrinter(self.print_options).print(tokens, self.print_options, &self.arena);
+        workspace: &mut Workspace,
+        paths: impl IntoIterator<Item = impl AsRef<Utf8Path>>,
+        mut stage: impl FnMut(&Self, &mut Workspace, SourceId),
+    ) -> io::Result<()> {
+        self.arena.reset();
+        for path in paths {
+            let path = path.as_ref();
+            match workspace.source_id(path) {
+                Ok(file) => stage(self, workspace, file),
+                Err(error) => workspace.report_mut().add_issue(Issue::error(
+                    format!("Could not canonicalize {path}: {error}"),
+                    0,
+                )),
             }
         }
-        if !report.is_empty() {
+        workspace.render_report()
+    }
+
+    fn read_source(workspace: &mut Workspace, file: SourceId) -> Option<Arc<Source>> {
+        match workspace.read_source(file) {
+            Ok(source) => Some(source),
+            Err(error) => {
+                let issue = workspace::read_error(workspace.path(file), error);
+                workspace.report_mut().add_issue(issue);
+                None
+            }
+        }
+    }
+
+    fn lex_and_print(
+        &self,
+        workspace: &mut Workspace,
+        file: SourceId,
+    ) -> Option<kola_tree::source::SourceTrees> {
+        let source = Self::read_source(workspace, file)?;
+        let checkpoint = workspace.report().checkpoint();
+        let tokens = workspace.lex(file, source.text());
+        self.print_tokens(&tokens);
+        if workspace.report().has_messages_since(checkpoint) {
             return None;
         }
-
-        let mut trees = TreeMap::new();
-        for (source_id, tokens) in token_map {
-            let ParseOutput {
-                tree, recovered, ..
-            } = parse(
-                ParseInput::new(source_id, tokens, &mut self.str_interner),
-                report,
-            );
-            report.append(recovered);
-            if !report.is_empty() {
-                return None;
-            }
-
-            let tree = tree?;
-            if print {
-                let root = tree.root_tree();
-                self.print_tree(root, &root.root_id(), Decorators::new());
-            }
-            trees.insert(source_id, tree);
-        }
-        Some((trees, root_id))
+        workspace.parse(file, tokens)
     }
 
-    /// Bind the parsed project and add binder failures to the shared report.
-    fn bind_files(
-        &mut self,
-        path: &Utf8Path,
-        sources: &mut SourceManager,
-        report: &mut Report,
-        print: bool,
-    ) -> Option<(BoundProgram, SourceId)> {
-        let (trees, entry) = self.parse_files(path, sources, report, false)?;
-        let bound = match Binder::new(trees, &self.str_interner).bind() {
-            Ok(bound) => bound,
-            Err(failure) => {
-                report.append(failure);
-                return None;
-            }
-        };
-        if print {
-            for (id, bindings) in bound.modules() {
-                let tree = bound.tree(id);
-                let binding = BindingDecorator(bindings);
-                let decorators = Decorators::new().with(&binding);
-                self.print_tree(tree, &tree.root_id(), decorators);
-            }
-        }
-        Some((bound, entry))
-    }
-
-    /// Link the bound project using the shared report.
-    fn link_files(
-        &mut self,
-        path: &Utf8Path,
-        sources: &mut SourceManager,
-        report: &mut Report,
-        print: bool,
-    ) -> Option<ResolvedProgram> {
-        let (bound, entry) = self.bind_files(path, sources, report, false)?;
-        let program = Linker::link(bound, entry, &self.str_interner, report)?;
-        if print {
-            self.print_linked_declarations(&program);
-        }
-        Some(program)
+    fn print_tokens(&self, tokens: &kola_lexer::token::Tokens<'_>) {
+        TokenPrinter(self.print_options).print(tokens, self.print_options, &self.arena);
     }
 
     /// Print the binder and linker annotations for each written definition.
-    fn print_linked_declarations(&self, program: &ResolvedProgram) {
+    fn print_linked_declarations(&self, names: &StrInterner, program: &LinkedProgram) {
         for (definition, site) in written_definitions(program) {
-            let (binding, linked) = self.link_decorators(program, definition, site.tree);
+            let (binding, linked) = self.link_decorators(names, program, definition, site.tree);
             println!("\nLinked declaration {:?}", definition.receiver);
             self.print_tree(
+                names,
                 program.bound().tree(site.tree),
                 &site.node,
                 Decorators::new().with(&binding).with(&linked),
@@ -251,15 +247,21 @@ impl Driver {
     }
 
     /// Print type annotations for the written definitions the typer annotated.
-    fn print_typed_declarations(&self, program: &ResolvedProgram, typed: &TypedProgram) {
+    fn print_typed_declarations(
+        &self,
+        names: &StrInterner,
+        program: &LinkedProgram,
+        typed: &TypedProgram,
+    ) {
         for (definition, site) in written_definitions(program) {
             let Some(nodes) = typed.nodes(definition) else {
                 continue;
             };
-            let (binding, linked) = self.link_decorators(program, definition, site.tree);
+            let (binding, linked) = self.link_decorators(names, program, definition, site.tree);
             let types = TypeDecorator(nodes);
             println!("\nTyped declaration {:?}", definition.receiver);
             self.print_tree(
+                names,
                 program.bound().tree(site.tree),
                 &site.node,
                 Decorators::new().with(&binding).with(&linked).with(&types),
@@ -269,8 +271,9 @@ impl Driver {
 
     /// Prepare the lexical and contextual decorators shared by both print stages.
     fn link_decorators<'a>(
-        &'a self,
-        program: &'a ResolvedProgram,
+        &self,
+        names: &'a StrInterner,
+        program: &'a LinkedProgram,
         definition: Definition,
         tree: TreeId,
     ) -> (BindingDecorator<'a>, LinkDecorator<'a>) {
@@ -280,75 +283,31 @@ impl Driver {
             .expect("a written declaration was bound");
         (
             BindingDecorator(bindings),
-            LinkDecorator::new(program, definition, &self.str_interner),
+            LinkDecorator::new(program, definition, names),
         )
     }
 
     /// Print a tree node with the decorators selected by its caller.
-    fn print_tree<'a, T>(&'a self, tree: &'a Tree, node: &T, decorators: Decorators<'a>)
-    where
+    fn print_tree<'a, T>(
+        &'a self,
+        names: &'a StrInterner,
+        tree: &'a Tree,
+        node: &T,
+        decorators: Decorators<'a>,
+    ) where
         TreePrinter<'a>: Notate<'a, T>,
     {
-        TreePrinter::new(tree, &self.str_interner, decorators, false).print(
+        TreePrinter::new(tree, names, decorators, false).print(
             node,
             self.print_options,
             &self.arena,
         );
     }
-
-    /// Return typing results only when checking completed without diagnostics.
-    fn type_check_program(
-        &mut self,
-        program: &ResolvedProgram,
-        report: &mut Report,
-        print: bool,
-    ) -> Option<TypedProgram> {
-        let typed = type_check(program, &mut self.str_interner, &self.lexicon, report);
-        if !report.is_empty() {
-            return None;
-        }
-        if print {
-            self.print_typed_declarations(program, &typed);
-        }
-        Some(typed)
-    }
-
-    /// Use the same linked program for checking and lowering.
-    fn compile_files(
-        &mut self,
-        path: &Utf8Path,
-        sources: &mut SourceManager,
-        report: &mut Report,
-        print: bool,
-    ) -> Option<Program> {
-        let program = self.link_files(path, sources, report, false)?;
-        self.type_check_program(&program, report, false)?;
-        let program = lower(&program).or_else(|| {
-            report.add_issue(Issue::error(
-                "The entry file needs a public main definition",
-                0,
-            ));
-            None
-        })?;
-        if print {
-            println!(
-                "{}\n{}",
-                "Intermediate Representation".bold().bright_white(),
-                render_ir(
-                    &program.ir,
-                    &self.arena,
-                    &self.str_interner,
-                    self.print_options
-                ),
-            );
-        }
-        Some(program)
-    }
 }
 
 /// Walk contextual definitions with source syntax in dependency order.
 fn written_definitions(
-    program: &ResolvedProgram,
+    program: &LinkedProgram,
 ) -> impl Iterator<Item = (Definition, DeclarationSite)> + '_ {
     program
         .definitions()

@@ -1,0 +1,12 @@
+[package]
+name = "kola-bindings"
+version = "0.1.0"
+edition = "2024"
+description = "Bound syntax and lexical binding tables for Kola"
+
+[dependencies]
+kola-builtins.workspace = true
+kola-interner.workspace = true
+kola-relations.workspace = true
+kola-span.workspace = true
+kola-tree.workspace = true

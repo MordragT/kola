@@ -1,0 +1,15 @@
+[package]
+name = "kola-lexer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kola-print.workspace = true
+kola-span.workspace = true
+unscanny.workspace = true
+derive_more.workspace = true
+pastey.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+camino.workspace = true

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kola_binder::ReferenceId;
+use kola_bindings::ReferenceId;
 use kola_interner::StrInterner;
 use kola_print::prelude::*;
 use kola_tree::{
@@ -10,7 +10,7 @@ use kola_tree::{
     print::Decorator,
 };
 
-use crate::{Definition, Origin, Part, Receiver, ResolvedProgram, Target};
+use crate::{Definition, LinkedProgram, Origin, Part, Receiver, Target};
 
 /// Adds contextual target annotations when printing a single written declaration.
 /// Use the declaration's source tree and pair this with the binder's decorator
@@ -22,11 +22,7 @@ pub struct LinkDecorator<'a> {
 
 impl<'a> LinkDecorator<'a> {
     /// Index the prepared reads of the implementation and annotation in this receiver.
-    pub fn new(
-        program: &'a ResolvedProgram,
-        definition: Definition,
-        names: &'a StrInterner,
-    ) -> Self {
+    pub fn new(program: &'a LinkedProgram, definition: Definition, names: &'a StrInterner) -> Self {
         let reads = [Part::Implementation, Part::Annotation]
             .into_iter()
             .filter_map(|part| program.reads(definition, part))

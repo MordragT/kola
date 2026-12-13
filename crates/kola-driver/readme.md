@@ -6,14 +6,15 @@ the public `main` to executable IR, or evaluate it.
 
 ## How it works
 
-Each command runs its prerequisite stages. For example, `type-check` loads the
-entry file and its imports, parses them, binds names, and links the project before
-printing declarations with their inferred types. Earlier stages run without
-printing their intermediate results.
+`lex`, `parse`, and `bind` process the explicitly supplied files in argument
+order. `link` and `type-check` start from the entry file and check every
+declaration in the reachable project. `compile` and `run` start at public
+`main` and ask the same linker to follow its dependencies.
 
-The stages share a source manager and a diagnostic report for the invocation.
-If a stage rejects the program, the driver stops the pipeline and prints the
-diagnostics with source locations where available.
+The workspace owns source snapshots, name tables, bound files, and the shared
+diagnostic report. The driver reuses its print arena. After each command it
+renders and clears the workspace report. `run` consumes the workspace and
+moves its name table into the runtime heap.
 
 ## Example
 
@@ -32,5 +33,5 @@ kola run main.kl
 ```
 
 The first command shows the linked declaration for `main`, including the
-reference to `answer` and the inferred type `Num` for its body. The second runs
-the same compiler checks, lowers the program, and prints `Execution result: 42`.
+reference to `answer` and the inferred type `Num` for its body. The second checks
+the entry point and its dependencies, lowers them, and prints `Execution result: 42`.

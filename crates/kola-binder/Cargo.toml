@@ -5,10 +5,11 @@ edition = "2024"
 description = "Source-level name binding for Kola"
 
 [features]
-fixture = ["dep:kola-syntax"]
+fixture = ["dep:kola-parser"]
 
 [dependencies]
-kola-syntax = { workspace = true, features = ["fixture"], optional = true }
+kola-bindings.workspace = true
+kola-parser = { workspace = true, features = ["fixture"], optional = true }
 kola-print.workspace = true
 kola-relations.workspace = true
 kola-tree.workspace = true

@@ -2,12 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use kola_binder::ReferenceId;
+use kola_bindings::ReferenceId;
 use kola_ir::{
     instr as ir,
     ir::{Ir, IrBuilder},
 };
-use kola_linker::{Definition, Origin, Part, ResolvedProgram, Target};
+use kola_linker::{Definition, LinkedProgram, Origin, Part, Target};
 use kola_tree::node::Bind;
 
 use crate::normalizer::{Inputs, Normalizer, Symbols};
@@ -22,7 +22,7 @@ pub struct Program {
 ///
 /// The caller must type-check the program before lowering. Returns `None` if
 /// the entry file has no public `main`.
-pub fn lower(program: &ResolvedProgram) -> Option<Program> {
+pub fn lower(program: &LinkedProgram) -> Option<Program> {
     let entry = program.entry_definition()?;
     let reachable = runtime_dependencies(program, entry);
     let order: Vec<_> = program
@@ -54,7 +54,7 @@ pub fn lower(program: &ResolvedProgram) -> Option<Program> {
                 next = Normalizer::new(body, next, bind, &mut inputs, &mut builder).run(tree);
             }
             Origin::Forwarded { provider, key } => {
-                let target = program.linker.forward_target(provider, key);
+                let target = program.forward_target(provider, key);
                 let value = builder.add(ir::Atom::Symbol(symbols.definition(target)));
                 next = builder.add(ir::Expr::Let(ir::LetExpr { bind, value, next }));
             }
@@ -68,7 +68,7 @@ pub fn lower(program: &ResolvedProgram) -> Option<Program> {
 }
 
 /// Follow the runtime reads of each reachable body and the provider of each forwarder.
-fn runtime_dependencies(program: &ResolvedProgram, entry: Definition) -> BTreeSet<Definition> {
+fn runtime_dependencies(program: &LinkedProgram, entry: Definition) -> BTreeSet<Definition> {
     let mut reached = BTreeSet::new();
     let mut pending = vec![entry];
     while let Some(definition) = pending.pop() {
@@ -77,7 +77,7 @@ fn runtime_dependencies(program: &ResolvedProgram, entry: Definition) -> BTreeSe
         }
         match definition.origin {
             Origin::Forwarded { provider, key } => {
-                pending.push(program.linker.forward_target(provider, key));
+                pending.push(program.forward_target(provider, key));
             }
             Origin::Written(_) => {
                 let reads = program

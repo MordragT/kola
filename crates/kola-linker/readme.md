@@ -1,8 +1,12 @@
 # kola-linker
 
 The linker takes a bound project, builds its module compositions, and resolves
-references in the modules where declarations are used. It gives the typer and
-lowerer the resolved targets and a dependency-first order.
+references in the modules where declarations are used. The `LinkedProgram`
+gives the typer and lowerer the resolved targets and a dependency-first order.
+Both modes ask for bound files as they follow imports. Whole-project checking
+visits the written modules in each reached file and checks the full surface of
+each `using` provider. Entry-point checking starts at public `main` and opens
+the values and contracts it reaches, including the providers of used forwarders.
 
 ## How it works
 

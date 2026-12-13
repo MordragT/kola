@@ -3,8 +3,8 @@
 //! Plan composition one level at a time. The receiver builder resolves shared
 //! children and publishes a new surface, preserving the operands' surfaces.
 
-use crate::{LinkQueryError, Receiver};
-use kola_binder::{BoundProgram, DeclarationForm, DeclarationSite, Declarations, TreeId};
+use crate::{Definition, LinkQueryError, Receiver, Target};
+use kola_bindings::{DeclarationForm, DeclarationSite, Declarations, TreeId};
 use kola_tree::node::{AnyName, ModuleOp, Vis};
 use std::{
     cmp::Ordering,
@@ -36,6 +36,20 @@ pub struct Member {
     pub obligations: BTreeSet<DeclarationSite>,
 }
 
+impl Member {
+    /// Enumerate the definitions to open for a winner and its retained contracts.
+    pub(super) fn definitions_to_open(
+        &self,
+        receiver: Receiver,
+    ) -> impl Iterator<Item = Definition> + '_ {
+        self.winner
+            .into_iter()
+            .filter(|origin| !matches!(origin, Origin::MergedModule(_)))
+            .chain(self.obligations.iter().copied().map(Origin::Written))
+            .map(move |origin| Definition { origin, receiver })
+    }
+}
+
 /// The public member table for one literal or composition.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Surface(BTreeMap<AnyName, Member>);
@@ -64,6 +78,22 @@ impl Surface {
     /// Inspect a member, including the contracts on an outstanding slot.
     pub fn member(&self, key: AnyName) -> Option<&Member> {
         self.0.get(&key)
+    }
+
+    /// Find a slot and translate its winner or outstanding requirement to a target.
+    pub(super) fn lookup_target(
+        &self,
+        receiver: Receiver,
+        key: AnyName,
+    ) -> Result<Target, LinkQueryError> {
+        let member = self
+            .member(key)
+            .ok_or(LinkQueryError::MissingMember(receiver, key))?;
+
+        Ok(match member.winner {
+            Some(origin) => Target::Definition(Definition { origin, receiver }),
+            None => Target::Assumption { receiver, key },
+        })
     }
 
     /// Enumerate winners and obligations.
@@ -176,19 +206,6 @@ fn zip_with<'a, K: Ord, V, W>(
 pub(crate) struct Surfaces(BTreeMap<Receiver, Surface>);
 
 impl Surfaces {
-    /// Build the surface of each bound literal. Compositions are added later with
-    /// [`Surfaces::insert`].
-    pub(crate) fn literals(bound: &BoundProgram) -> Self {
-        let mut table = BTreeMap::new();
-        for (tree, bindings) in bound.modules() {
-            table.insert(
-                Receiver::Literal(tree),
-                Surface::literal(tree, &bindings.declarations),
-            );
-        }
-        Self(table)
-    }
-
     /// Publish the surface of a newly built composition.
     pub(crate) fn insert(&mut self, receiver: Receiver, surface: Surface) {
         self.0.insert(receiver, surface);

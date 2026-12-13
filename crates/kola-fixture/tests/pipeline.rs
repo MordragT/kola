@@ -4,8 +4,8 @@ use camino::Utf8Path;
 use kola_fixture::{Outcome, Pass, Project};
 use kola_linker::fixture::link_project;
 use kola_machine::fixture::run_project;
+use kola_parser::fixture::parse_project;
 use kola_runtime::value::Value;
-use kola_syntax::fixture::parse_project;
 use kola_typer::fixture::type_check_project;
 
 /// Run a single-file fixture that returns a scalar result.
@@ -92,9 +92,13 @@ fn typing_failure_keeps_the_imported_source_for_diagnostics() {
         panic!("expected one type error: {report:?}");
     };
     assert_eq!(
-        typed.context.sources.get_path(diagnostic.loc.path),
+        typed.context.paths.get(diagnostic.loc.path),
         Utf8Path::new("test/lib.kl")
     );
+
+    let mut rendered = Vec::new();
+    report.clone().write(&mut rendered, &typed.context).unwrap();
+    assert!(String::from_utf8(rendered).unwrap().contains("test/lib.kl"));
 
     let executed = run_project(&project);
     assert!(matches!(

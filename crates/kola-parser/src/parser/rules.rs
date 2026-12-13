@@ -12,7 +12,8 @@ use kola_tree::{node::ValueName, prelude::*};
 use super::ParseInput;
 use super::ext::{KolaCombinator, Slice};
 use super::state::State;
-use crate::token::{CloseT, CtrlT, Delim, KwT, LiteralT, OpT, OpenT, Symbol, Token};
+use crate::semantic::{SemanticToken, Symbol};
+use kola_lexer::token::{CloseT, CtrlT, Delim, KwT, LiteralT, OpT, OpenT, Token};
 
 use super::primitives::*;
 
@@ -52,12 +53,27 @@ pub const fn tag_name_parser<'t>() -> impl const KolaCombinator<'t, Id<node::Val
 // Nested delimiters (error recovery)
 // ---------------------------------------------------------------------------
 
-const DELIM_PAIRS: [(Token, Token); 4] = [
-    (OpenT::PAREN.0, CloseT::PAREN.0),
-    (OpenT::BRACKET.0, CloseT::BRACKET.0),
-    (OpenT::BRACE.0, CloseT::BRACE.0),
-    (OpenT::ANGLE.0, CloseT::ANGLE.0),
+const DELIMITERS: [(OpenT<'static>, CloseT<'static>); 4] = [
+    (OpenT::PAREN, CloseT::PAREN),
+    (OpenT::BRACKET, CloseT::BRACKET),
+    (OpenT::BRACE, CloseT::BRACE),
+    (OpenT::ANGLE, CloseT::ANGLE),
 ];
+
+const DELIM_PAIRS: [(Token, Token); 4] = {
+    let [
+        (paren, paren_end),
+        (bracket, bracket_end),
+        (brace, brace_end),
+        (angle, angle_end),
+    ] = DELIMITERS;
+    [
+        (paren.0, paren_end.0),
+        (bracket.0, bracket_end.0),
+        (brace.0, brace_end.0),
+        (angle.0, angle_end.0),
+    ]
+};
 
 pub const fn nested_parser<'t, T, U>(
     parser: impl Parser<ParseInput<'t>, Id<T>> + Copy,
@@ -78,8 +94,8 @@ where
 
     parser
         .delimited_by(
-            open_delim(OpenT(DELIM_PAIRS[index].0)),
-            close_delim(CloseT(DELIM_PAIRS[index].1)),
+            open_delim(DELIMITERS[index].0),
+            close_delim(DELIMITERS[index].1),
         )
         .catch(
             skip_delimiters(index, DELIM_PAIRS),
@@ -138,8 +154,19 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleExpr>> for ModuleExprCombinator {
     const COMBINATOR: Self::Combinator = {
         let module_tree = OpaqueFn::new(parse_module_tree);
 
-        let module_import = select! { Token::Import(id) => id }
-            .map_to_node(node::ModuleImport)
+        let module_import = kw(KwT::IMPORT)
+            .ignore_then(Combinator::<ParseInput<'t>, &str>::throw(
+                select!(Token::LowerSymbol(name) => name),
+                "Expected lowercase module name after 'import'",
+            ))
+            .map_with(|name, loc, input: &mut ParseInput<'t>| {
+                let name_loc = input.prev_loc();
+                let key = input.paths.intern_import(input.source_id, name);
+                input
+                    .state
+                    .insert_token(SemanticToken::Symbol(Symbol::Module), name_loc);
+                input.state.insert(node::ModuleImport(key), loc)
+            })
             .to_module_expr();
 
         // Ordered so that `module` and `import` win over a bare path.
@@ -1182,53 +1209,33 @@ pub const fn type_bind_parser<'t>() -> impl const KolaCombinator<'t, Id<node::Ty
 
 #[cfg(test)]
 mod tests {
-    use std::fmt::Debug;
 
     use camino::Utf8Path;
 
-    use kola_combinators::parser::Parser;
     use kola_interner::StrInterner;
-    use kola_span::{Diagnostic, SourceManager};
+    use kola_span::{Report, SourcePaths};
     use kola_tree::prelude::*;
 
     use super::{
         expr_parser, module_parser, pat_parser, type_bind_parser, type_parser, type_scheme_parser,
     };
-    use crate::{
-        lexer::{TokenOutput, try_tokenize},
-        parser::{ParseInput, ParseResult, try_parse_with},
-    };
+    use crate::parser::{ParseInput, ParseResult, try_parse_with};
+    use kola_lexer::lex_file;
 
-    fn try_parse_str_with<'t, T, P>(
-        text: &'t str,
-        parser: P,
-        interner: &'t mut StrInterner,
-    ) -> ParseResult<T>
-    where
-        T: Debug,
-        P: Parser<ParseInput<'t>, T>,
-    {
-        parse_str_with(text, parser, interner).unwrap()
+    macro_rules! parse_str_with {
+        ($text:expr, $parser:expr, $interner:expr $(,)?) => {{
+            let mut paths = SourcePaths::default();
+            let file = paths.intern(Utf8Path::new("test.kl"));
+            let mut report = Report::new();
+            let tokens = lex_file(file, $text, &mut report);
+            assert!(report.is_empty(), "{report:?}");
+            let input = ParseInput::new(file, tokens, $interner, &mut paths);
+            try_parse_with(input, $parser)
+        }};
     }
 
-    fn parse_str_with<'t, T, P>(
-        text: &'t str,
-        parser: P,
-        interner: &'t mut StrInterner,
-    ) -> Result<ParseResult<T>, Diagnostic>
-    where
-        T: Debug,
-        P: Parser<ParseInput<'t>, T>,
-    {
-        let path = Utf8Path::new("test.kola");
-        let source_manager = Box::new(SourceManager::from_memory([(path, text)]));
-        let source_manager = Box::leak(source_manager);
-
-        let TokenOutput { root_id, token_map } = try_tokenize(source_manager, path).unwrap();
-
-        let input = ParseInput::new(root_id, token_map[&root_id].clone(), interner);
-
-        try_parse_with(input, parser)
+    macro_rules! try_parse_str_with {
+        ($($args:tt)*) => { parse_str_with!($($args)*).unwrap() };
     }
 
     #[test]
@@ -1236,7 +1243,7 @@ mod tests {
         let mut interner = StrInterner::default();
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with("{ a: x, b: { y }, c: _, d }", pat_parser(), &mut interner);
+            try_parse_str_with!("{ a: x, b: { y }, c: _, d }", pat_parser(), &mut interner);
 
         let fields = node
             .query()
@@ -1292,7 +1299,7 @@ mod tests {
     fn case_expr() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } = try_parse_str_with(
+        let ParseResult { node, builder, .. } = try_parse_str_with!(
             "case x | 1 => true | _ => false",
             expr_parser(),
             &mut interner,
@@ -1336,7 +1343,7 @@ mod tests {
             builder,
             recovered,
             ..
-        } = try_parse_str_with(source, pat_parser(), &mut interner);
+        } = try_parse_str_with!(source, pat_parser(), &mut interner);
 
         node.query().cast::<node::PatError>().run(&builder);
         let [diagnostic] = recovered.diagnostics.as_slice() else {
@@ -1378,7 +1385,7 @@ mod tests {
         "#;
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with(test_case, expr_parser(), &mut interner);
+            try_parse_str_with!(test_case, expr_parser(), &mut interner);
 
         let case = node.query().cast::<node::CaseExpr>();
         let branches = case.project_slice(|c| c.branches).assert_len(15);
@@ -1659,7 +1666,7 @@ mod tests {
         let mut interner = StrInterner::default();
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with("fn name => \"Hello\" + name", expr_parser(), &mut interner);
+            try_parse_str_with!("fn name => \"Hello\" + name", expr_parser(), &mut interner);
 
         let lambda = node.query().cast::<node::LambdaExpr>();
         let body = lambda
@@ -1678,7 +1685,7 @@ mod tests {
         let mut interner = StrInterner::default();
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with("-4 * 10 + 40 / 4 + 30 == 0", expr_parser(), &mut interner);
+            try_parse_str_with!("-4 * 10 + 40 / 4 + 30 == 0", expr_parser(), &mut interner);
 
         let eq = node.query().cast::<node::BinaryExpr>();
         let sum = eq.project_as::<node::BinaryExpr, _>(|e| e.lhs);
@@ -1713,7 +1720,7 @@ mod tests {
         let mut interner = StrInterner::default();
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with("if y then x else 0", expr_parser(), &mut interner);
+            try_parse_str_with!("if y then x else 0", expr_parser(), &mut interner);
 
         let if_expr = node.query().cast::<node::IfExpr>();
 
@@ -1738,7 +1745,7 @@ mod tests {
         let mut interner = StrInterner::default();
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with("x.y.z", expr_parser(), &mut interner);
+            try_parse_str_with!("x.y.z", expr_parser(), &mut interner);
 
         let q = node.query().cast::<node::QualifiedExpr>();
         let path = q
@@ -1753,7 +1760,7 @@ mod tests {
         )
             .run(&builder);
 
-        let ParseResult { node, builder, .. } = try_parse_str_with(
+        let ParseResult { node, builder, .. } = try_parse_str_with!(
             "mod1::mod2::value.field1.field2",
             expr_parser(),
             &mut interner,
@@ -1784,7 +1791,7 @@ mod tests {
         let mut interner = StrInterner::default();
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with("{ y | +x = 10 }", expr_parser(), &mut interner);
+            try_parse_str_with!("{ y | +x = 10 }", expr_parser(), &mut interner);
 
         let extend = node.query().cast::<node::RecordExtendExpr>();
 
@@ -1810,7 +1817,7 @@ mod tests {
         let mut interner = StrInterner::default();
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with("{ x = 10, y = 20 }", expr_parser(), &mut interner);
+            try_parse_str_with!("{ x = 10, y = 20 }", expr_parser(), &mut interner);
 
         let fields = node
             .query()
@@ -1843,7 +1850,7 @@ mod tests {
     fn type_expr() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } = try_parse_str_with(
+        let ParseResult { node, builder, .. } = try_parse_str_with!(
             "Num -> { a : Num, b : Num -> Num } -> Str",
             type_parser(),
             &mut interner,
@@ -1898,7 +1905,7 @@ mod tests {
     fn type_application() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } = try_parse_str_with(
+        let ParseResult { node, builder, .. } = try_parse_str_with!(
             "Map (Num -> Str) (std::List Str)",
             type_parser(),
             &mut interner,
@@ -1931,7 +1938,7 @@ mod tests {
     fn type_() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } = try_parse_str_with(
+        let ParseResult { node, builder, .. } = try_parse_str_with!(
             "forall a b . { left : a, right : Num -> b }",
             type_scheme_parser(),
             &mut interner,
@@ -1998,7 +2005,7 @@ mod tests {
     fn type_bind() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } = try_parse_str_with(
+        let ParseResult { node, builder, .. } = try_parse_str_with!(
             "type Person = forall a . { id : a, name : Str, age : Num }",
             type_bind_parser(),
             &mut interner,
@@ -2022,7 +2029,7 @@ mod tests {
     fn variant_type_bind() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } = try_parse_str_with(
+        let ParseResult { node, builder, .. } = try_parse_str_with!(
             "type Option = forall a b . < Some : a, None | b >",
             type_bind_parser(),
             &mut interner,
@@ -2069,7 +2076,7 @@ mod tests {
         let mut interner = StrInterner::default();
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with("{ x = 10, type T = Num }", module_parser(), &mut interner);
+            try_parse_str_with!("{ x = 10, type T = Num }", module_parser(), &mut interner);
 
         let binds = node.query().project_slice(|body| body.0).assert_len(2);
 
@@ -2106,7 +2113,7 @@ mod tests {
             "{ module child = }",
         ] {
             let mut interner = StrInterner::default();
-            if let Ok(parsed) = parse_str_with(source, module_parser(), &mut interner) {
+            if let Ok(parsed) = parse_str_with!(source, module_parser(), &mut interner) {
                 assert!(!parsed.recovered.is_empty(), "accepted {source}");
             }
         }
@@ -2121,7 +2128,7 @@ mod tests {
             builder,
             modules,
             ..
-        } = try_parse_str_with("{ module m = { x = 10 } }", module_parser(), &mut interner);
+        } = try_parse_str_with!("{ module m = { x = 10 } }", module_parser(), &mut interner);
 
         let binds = node.query().project_slice(|body| body.0).assert_len(1);
         let module_bind = binds.nth(0).cast::<node::ModuleBind>();
@@ -2166,7 +2173,7 @@ mod tests {
         let mut interner = StrInterner::default();
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with("{ port : Num }", module_parser(), &mut interner);
+            try_parse_str_with!("{ port : Num }", module_parser(), &mut interner);
 
         node.query()
             .project_slice(|body| body.0)
@@ -2194,7 +2201,7 @@ mod tests {
         let mut interner = StrInterner::default();
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with("{ private p = 1, q = 2 }", module_parser(), &mut interner);
+            try_parse_str_with!("{ private p = 1, q = 2 }", module_parser(), &mut interner);
 
         let binds = node.query().project_slice(|body| body.0).assert_len(2);
 
@@ -2222,7 +2229,7 @@ mod tests {
         let mut interner = StrInterner::default();
 
         let ParseResult { node, builder, .. } =
-            try_parse_str_with("{ module c = a with b }", module_parser(), &mut interner);
+            try_parse_str_with!("{ module c = a with b }", module_parser(), &mut interner);
 
         node.query()
             .project_slice(|body| body.0)
@@ -2256,7 +2263,7 @@ mod tests {
     fn module_merge_expr_chain_is_left_assoc() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } = try_parse_str_with(
+        let ParseResult { node, builder, .. } = try_parse_str_with!(
             "{ module c = a with b over d }",
             module_parser(),
             &mut interner,
@@ -2306,7 +2313,7 @@ mod tests {
     fn module_merge_expr_parenthesized() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } = try_parse_str_with(
+        let ParseResult { node, builder, .. } = try_parse_str_with!(
             "{ module c = a with (b over d) }",
             module_parser(),
             &mut interner,
@@ -2361,7 +2368,7 @@ mod tests {
             builder,
             recovered,
             ..
-        } = try_parse_str_with("{ x }", module_parser(), &mut interner);
+        } = try_parse_str_with!("{ x }", module_parser(), &mut interner);
 
         assert!(
             !recovered.is_empty(),
@@ -2426,7 +2433,7 @@ mod tests {
             let text = std::fs::read_to_string(format!("{root}/{path}")).unwrap();
             let mut interner = StrInterner::default();
             let ParseResult { recovered, .. } =
-                try_parse_str_with(&text, module_parser(), &mut interner);
+                try_parse_str_with!(&text, module_parser(), &mut interner);
 
             assert!(
                 recovered.is_empty(),
@@ -2439,7 +2446,7 @@ mod tests {
     fn comments_are_transparent_to_parser() {
         let mut interner = StrInterner::default();
 
-        let ParseResult { node, builder, .. } = try_parse_str_with(
+        let ParseResult { node, builder, .. } = try_parse_str_with!(
             r#"{
                 # A regular comment
                 x = 10,

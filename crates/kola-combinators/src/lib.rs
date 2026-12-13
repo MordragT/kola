@@ -7,7 +7,7 @@
 //! propagates until an enclosing recovery step handles it.
 //!
 //! [`pratt::Pratt`] combines an atom parser with operators that specify their
-//! binding powers. Kola's concrete grammar lives in `kola-syntax`.
+//! binding powers. Kola's concrete grammar lives in `kola-parser`.
 
 #![feature(const_trait_impl)]
 #![feature(array_try_from_fn)]

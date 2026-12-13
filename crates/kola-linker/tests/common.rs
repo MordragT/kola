@@ -5,7 +5,8 @@ use kola_binder::{
     fixture::{Project, bind_project},
 };
 use kola_interner::StrInterner;
-use kola_linker::{ExprSite, Linker};
+use kola_linker::{ExprSite, LinkError, LinkedProgram, link_project};
+use kola_span::Report;
 use kola_tree::node::ModuleName;
 
 /// Load the entry and its imports, returning the bound program before receiver construction.
@@ -18,14 +19,15 @@ pub fn bind(source: &str, imports: &[(&str, &str)]) -> (BoundProgram, TreeId, St
     (bound, root, context.names)
 }
 
-/// Build the receivers for a single-file fixture and return its entry tree.
-pub fn build_linker(source: &str) -> (Linker, TreeId, StrInterner) {
+/// Check a project from its entry using the in-memory file provider.
+pub fn link(mut bound: BoundProgram, entry: TreeId) -> Result<LinkedProgram, LinkError> {
+    link_project(&mut bound, entry.file, &mut Report::new())
+}
+
+/// Check a single-file fixture and return its entry tree.
+pub fn link_source(source: &str) -> (LinkedProgram, TreeId, StrInterner) {
     let (bound, entry, names) = bind(source, &[]);
-    (
-        Linker::new(bound).expect("receiver construction succeeds"),
-        entry,
-        names,
-    )
+    (link(bound, entry).expect("fixture links"), entry, names)
 }
 
 /// Find the expression of a named module declaration in its source tree.

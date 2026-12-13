@@ -1,7 +1,7 @@
 use kola_binder::fixture::bind_project;
 use kola_linker::fixture::{Outcome, Pass, Project, link_project};
-use kola_linker::{LinkError, LinkQueryError, Linker, Receiver};
-use kola_span::Diagnostic;
+use kola_linker::{LinkError, LinkQueryError, Receiver};
+use kola_span::{Diagnostic, Report};
 use kola_tree::node::ValueName;
 
 /// Produce a linker diagnostic after giving up ownership of the bound trees.
@@ -62,8 +62,11 @@ fn nested_conflict_points_to_the_merge_and_both_provisions() {
 #[test]
 fn formats_source_error_after_construction_drops_the_bound_trees() {
     let source = "{ module base = {}, module alias = base::missing }";
-    let (bound, context) = bind_project(&Project::new("test.kl", source)).expect("fixture binds");
-    let Err(LinkError::Source(error)) = Linker::new(bound) else {
+    let (mut bound, context) =
+        bind_project(&Project::new("test.kl", source)).expect("fixture binds");
+    let Err(LinkError::Source(error)) =
+        kola_linker::link_project(&mut bound, context.entry.unwrap(), &mut Report::new())
+    else {
         panic!("expected a source error");
     };
     let diagnostic = error.into_diagnostic(&context.names);
@@ -76,13 +79,24 @@ fn formats_source_error_after_construction_drops_the_bound_trees() {
 #[test]
 fn a_standalone_member_lookup_returns_a_query_error() {
     let project = Project::new("test.kl", "{ main = 1 }");
-    let (bound, mut context) = bind_project(&project).expect("fixture binds");
+    let (mut bound, mut context) = bind_project(&project).expect("fixture binds");
     let entry = bound.root(context.entry.unwrap()).unwrap();
     let key = ValueName::new(context.names.intern("missing")).into();
     let receiver = Receiver::Literal(entry);
-    let linker = Linker::new(bound).unwrap();
+    let program = kola_linker::link_project(&mut bound, entry.file, &mut Report::new()).unwrap();
     assert_eq!(
-        linker.lookup(receiver, key),
+        program.lookup(receiver, key),
         Err(LinkQueryError::MissingMember(receiver, key)),
+    );
+}
+
+#[test]
+fn super_at_the_entry_root_reports_the_written_head() {
+    let source = "{ main = super::missing }";
+    let diagnostic = failure(source);
+    assert!(diagnostic.message.contains("no lexical parent"));
+    assert_eq!(
+        &source[diagnostic.loc.span.start..diagnostic.loc.span.end],
+        "super",
     );
 }

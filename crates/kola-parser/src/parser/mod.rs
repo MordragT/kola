@@ -16,7 +16,7 @@ use kola_combinators::primitive::Lazy;
 use kola_span::{Diagnostic, Report};
 use kola_tree::prelude::*;
 
-use crate::token::SemanticTokens;
+use crate::semantic::SemanticTokens;
 
 /// The syntax trees, semantic classifications, and recovered problems for one file.
 pub struct ParseOutput {

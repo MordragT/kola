@@ -13,5 +13,5 @@ kola-span.workspace = true
 kola-linker = { workspace = true, features = ["fixture"] }
 kola-machine = { workspace = true, features = ["fixture"] }
 kola-runtime.workspace = true
-kola-syntax = { workspace = true, features = ["fixture"] }
+kola-parser = { workspace = true, features = ["fixture"] }
 kola-typer = { workspace = true, features = ["fixture"] }

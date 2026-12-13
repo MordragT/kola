@@ -1,52 +1,11 @@
 //! Source declarations and occurrence bindings published for each module tree.
 
 use kola_builtins::{BuiltinId, BuiltinType};
-use kola_interner::StrInterner;
-use kola_span::{Diagnostic, Loc, Report, SourceId};
+use kola_span::{Loc, SourceId};
 use kola_tree::{node::*, prelude::*};
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::BTreeMap;
 
-/// Identity of one syntax tree within the loaded files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TreeId {
-    pub file: SourceId,
-    pub module: ModuleKey,
-}
-
-impl TreeId {
-    /// Qualify a file-local module key with the file that owns it.
-    pub fn new(file: SourceId, module: ModuleKey) -> Self {
-        Self { file, module }
-    }
-
-    /// Address a node belonging to this tree.
-    pub fn site<T>(self, node: T) -> TreeSite<T> {
-        TreeSite { tree: self, node }
-    }
-}
-
-/// A tree-local identifier together with the file and module tree that own it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TreeSite<T> {
-    pub tree: TreeId,
-    pub node: T,
-}
-
-/// The address of a typed syntax node.
-pub type SourceSite<T> = TreeSite<Id<T>>;
-
-/// The address of a declaration in any binding namespace.
-pub type DeclarationSite = TreeSite<Bind>;
-
-impl<T> SourceSite<T>
-where
-    Id<T>: Into<Bind>,
-{
-    /// Preserve the source address when referring to a typed declaration across namespaces.
-    pub fn declaration(self) -> DeclarationSite {
-        self.tree.site(self.node.into())
-    }
-}
+pub use kola_tree::source::{DeclarationSite, SourceSite, TreeId, TreeSite};
 
 /// Where the resolver should start traversing a module path. For `backend::io::read`,
 /// this describes only `backend`; the remaining segments live in the source tree.
@@ -60,6 +19,8 @@ pub enum ModuleHead {
     Lexical(SourceSite<ModuleBind>),
     /// The lexical parent tree of the literal containing this occurrence.
     Super(TreeId),
+    /// A parent step at a file root. The linker resolves the import parent.
+    FileParent,
 }
 
 /// A module expression classified by what it produces, with every node already
@@ -69,8 +30,7 @@ pub enum ModuleHead {
 pub enum BoundModuleExpr {
     /// An inline module literal. It is its own tree.
     Literal(TreeId),
-    /// The root of another loaded file. The file may be absent from the program;
-    /// use [`BoundProgram::root`](crate::BoundProgram::root) to find out.
+    /// The path key of an imported file.
     Import(SourceId),
     /// A module name or path. Its head is available via [`BoundProgram::path_head`](crate::BoundProgram::path_head).
     Path(SourceSite<ModulePath>),
@@ -133,16 +93,6 @@ pub enum DeclarationForm {
     Requirement,
 }
 
-impl DeclarationForm {
-    /// Value declarations may omit their body to introduce a requirement.
-    fn from_body<T>(body: Option<Id<T>>) -> Self {
-        match body {
-            Some(_) => Self::Definition,
-            None => Self::Requirement,
-        }
-    }
-}
-
 /// A declaration's identifier, written form, visibility and name location.
 #[derive(Debug, Clone, Copy)]
 pub struct Header<D> {
@@ -187,91 +137,6 @@ impl Declarations {
         map.iter()
             .map(|(&name, &header)| (name.into(), header.into_binding()))
     }
-
-    /// Index headers before binding bodies so source order permits forward references.
-    pub(crate) fn collect(tree: &Tree, names: &StrInterner, report: &mut Report) -> Self {
-        let mut headers = Self::default();
-
-        for &bind in tree.get_slice(tree.get(tree.root_id()).0) {
-            match *tree.get(bind) {
-                Bind::Value(id) => {
-                    let decl = tree.get(id);
-                    Self::insert(
-                        &mut headers.values,
-                        id,
-                        decl.name,
-                        decl.vis,
-                        DeclarationForm::from_body(decl.value),
-                        tree,
-                        report,
-                    );
-                }
-                Bind::Type(id) => {
-                    let decl = tree.get(id);
-                    Self::insert(
-                        &mut headers.types,
-                        id,
-                        decl.name,
-                        decl.vis,
-                        DeclarationForm::Definition,
-                        tree,
-                        report,
-                    );
-                }
-                Bind::Module(id) => {
-                    let decl = tree.get(id);
-                    if names.get(tree.get(decl.name).0) == Some("super") {
-                        report.add_diagnostic(Diagnostic::error(
-                            *tree.get_span(decl.name),
-                            "`super` is reserved",
-                        ));
-                    }
-                    Self::insert(
-                        &mut headers.modules,
-                        id,
-                        decl.name,
-                        decl.vis,
-                        DeclarationForm::Definition,
-                        tree,
-                        report,
-                    );
-                }
-                Bind::Error(_) => {}
-            }
-        }
-
-        headers
-    }
-
-    /// Keep the first declaration and report both sites on a same-namespace collision.
-    fn insert<N: Copy + Ord + 'static, T>(
-        map: &mut BTreeMap<N, Header<Id<T>>>,
-        declaration: Id<T>,
-        name: Id<N>,
-        vis: Id<Vis>,
-        form: DeclarationForm,
-        tree: &Tree,
-        report: &mut Report,
-    ) where
-        Tree: TotalRelation<N, N> + TotalSpan<N, Loc>,
-    {
-        let location = *tree.get_span(name);
-
-        match map.entry(*tree.get(name)) {
-            Entry::Vacant(slot) => {
-                slot.insert(Header {
-                    declaration,
-                    form,
-                    visibility: *tree.get::<Vis>(vis),
-                    location,
-                });
-            }
-            Entry::Occupied(first) => report.add_diagnostic(
-                Diagnostic::error(location, "Duplicate declaration")
-                    .with_trace_element(first.get().location, "First declared here"),
-            ),
-        }
-    }
 }
 
 /// A module-relevant read within the tree of its enclosing declaration.
@@ -296,7 +161,7 @@ pub struct DeclarationReferences {
 /// Typed relations from occurrence IDs to the bindings recorded in their owning tree.
 #[derive(Debug, Default, RelationStorage)]
 pub struct References {
-    pub(crate) by_declaration: BTreeMap<Bind, DeclarationReferences>,
+    by_declaration: BTreeMap<Bind, DeclarationReferences>,
     #[relation]
     values: MaybeVec<QualifiedExpr, BoundValue>,
     #[relation]
@@ -309,14 +174,29 @@ pub struct References {
     label_variables: MaybeVec<TypeVar, SourceSite<TypeVarBind>>,
 }
 
+impl References {
+    /// Record the lists of module-relevant occurrences for a declaration.
+    pub fn record_declaration(&mut self, declaration: Bind, references: DeclarationReferences) {
+        self.by_declaration.insert(declaration, references);
+    }
+}
+
 /// The declarations and occurrence bindings for one parsed module.
 #[derive(Debug)]
 pub struct ModuleBindings {
     pub declarations: Declarations,
-    pub(crate) references: References,
+    references: References,
 }
 
 impl ModuleBindings {
+    /// Pair declaration headers with the recorded occurrence bindings.
+    pub fn new(declarations: Declarations, references: References) -> Self {
+        Self {
+            declarations,
+            references,
+        }
+    }
+
     /// An empty set of bindings with no declarations or references.
     /// Used in tests and contexts where no module-relevant reads are expected.
     pub fn empty() -> Self {

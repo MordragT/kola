@@ -1,11 +1,9 @@
 use derive_more::Display;
-use indexmap::IndexMap;
 use pastey::paste;
 use serde::{Deserialize, Serialize};
-use std::fmt;
 
 use kola_print::prelude::*;
-use kola_span::{Located, SourceId};
+use kola_span::Located;
 
 /// A formatting context for displaying lexer tokens with their locations.
 pub struct TokenPrinter(pub PrintOptions);
@@ -24,7 +22,6 @@ impl<'a> Notate<'a, Tokens<'a>> for TokenPrinter {
                     Token::LowerSymbol(_) => "lower symbol".cyan().display_in(arena),
                     Token::Literal(_) => "literal".green().display_in(arena),
                     Token::Comment(_) => "comment".yellow().display_in(arena),
-                    Token::Import(_) => "import".magenta().display_in(arena),
                 };
                 let span = span.display_in(arena);
 
@@ -89,8 +86,6 @@ pub enum CommentT<'t> {
     Doc(&'t str),
 }
 
-/// Located lexer token streams keyed by source file.
-pub type TokenMap<'t> = IndexMap<SourceId, Tokens<'t>>;
 /// The lexer tokens for one source, in source order.
 pub type Tokens<'t> = Vec<Located<Token<'t>>>;
 
@@ -108,8 +103,6 @@ pub enum Token<'t> {
     Literal(LiteralT<'t>),
     #[display("{_0}")]
     Comment(CommentT<'t>),
-    #[display("{_0}")]
-    Import(SourceId),
 }
 
 /// A lexer token used as an opening delimiter.
@@ -176,19 +169,6 @@ macro_rules! define_token_type {
                 }
             }
 
-            // Implement conversion from semantic type to SemanticToken
-            const impl<'t> From<$name> for SemanticToken {
-                fn from(value: $name) -> Self {
-                    Self::$name(value)
-                }
-            }
-
-            // Implement conversion from wrapper to SemanticToken
-            const impl<'t> From<[<$name T>]<'t>> for SemanticToken {
-                fn from(value: [<$name T>]<'t>) -> Self {
-                    Self::$name(value.into())
-                }
-            }
         }
     };
 }
@@ -226,6 +206,7 @@ define_token_type!(Op {
 define_token_type!(Kw {
     None => "None",
     Module => "module",
+    Import => "import",
     Effect => "effect",
     Type => "type",
     Forall => "forall",
@@ -278,118 +259,4 @@ pub enum Delim {
 pub enum DelimSide {
     Open,
     Close,
-}
-
-/// Token classifications emitted by grammar rules, paired with source locations.
-pub type SemanticTokens = Vec<Located<SemanticToken>>;
-
-#[derive(
-    Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-pub enum Literal {
-    Unit,
-    Num,
-    Bool,
-    Str,
-}
-
-const impl<'t> From<LiteralT<'t>> for Literal {
-    fn from(value: LiteralT<'t>) -> Self {
-        match value {
-            LiteralT::Unit => Literal::Unit,
-            LiteralT::Num(_) => Literal::Num,
-            LiteralT::Str(_) => Literal::Str,
-            LiteralT::Bool(_) => Literal::Bool,
-        }
-    }
-}
-
-#[derive(
-    Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-pub enum Symbol {
-    Module,
-    Kind,
-    Effect,
-    Type,
-    TypeVar,
-    Value,
-    Tag,
-    Unknown,
-}
-
-/// The role a token plays in the parsed syntax, used for editor highlighting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum SemanticToken {
-    Symbol(Symbol),
-    Literal(Literal),
-    Kw(Kw),
-    Op(Op),
-    Ctrl(Ctrl),
-    Open(Delim),
-    Close(Delim),
-}
-
-const impl From<Symbol> for SemanticToken {
-    fn from(value: Symbol) -> Self {
-        Self::Symbol(value)
-    }
-}
-
-const impl<'t> From<OpenT<'t>> for SemanticToken {
-    fn from(value: OpenT<'t>) -> Self {
-        if value == OpenT::PAREN {
-            SemanticToken::Open(Delim::Paren)
-        } else if value == OpenT::BRACKET {
-            SemanticToken::Open(Delim::Bracket)
-        } else if value == OpenT::BRACE {
-            SemanticToken::Open(Delim::Brace)
-        } else if value == OpenT::ANGLE {
-            SemanticToken::Open(Delim::Angle)
-        } else {
-            unreachable!()
-        }
-    }
-}
-
-const impl<'t> From<CloseT<'t>> for SemanticToken {
-    fn from(value: CloseT<'t>) -> Self {
-        if value == CloseT::PAREN {
-            SemanticToken::Close(Delim::Paren)
-        } else if value == CloseT::BRACKET {
-            SemanticToken::Close(Delim::Bracket)
-        } else if value == CloseT::BRACE {
-            SemanticToken::Close(Delim::Brace)
-        } else if value == CloseT::ANGLE {
-            SemanticToken::Close(Delim::Angle)
-        } else {
-            unreachable!()
-        }
-    }
-}
-
-const impl<'t> From<LiteralT<'t>> for SemanticToken {
-    fn from(value: LiteralT<'t>) -> Self {
-        Self::Literal(Literal::from(value))
-    }
-}
-
-impl<'t> fmt::Display for SemanticToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Symbol(s) => write!(f, "{s}"),
-            Self::Literal(l) => write!(f, "{l}"),
-            Self::Kw(kw) => write!(f, "{kw}"),
-            Self::Op(op) => write!(f, "{op}"),
-            Self::Ctrl(c) => write!(f, "{c}"),
-            Self::Open(Delim::Paren) => write!(f, "("),
-            Self::Open(Delim::Bracket) => write!(f, "["),
-            Self::Open(Delim::Brace) => write!(f, "{{"),
-            Self::Open(Delim::Angle) => write!(f, "<"),
-            Self::Close(Delim::Paren) => write!(f, ")"),
-            Self::Close(Delim::Bracket) => write!(f, "]"),
-            Self::Close(Delim::Brace) => write!(f, "}}"),
-            Self::Close(Delim::Angle) => write!(f, ">"),
-        }
-    }
 }

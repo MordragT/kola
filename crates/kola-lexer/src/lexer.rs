@@ -1,123 +1,8 @@
-use camino::Utf8Path;
-
 use unscanny::Scanner;
 
-use kola_span::{Diagnostic, Issue, Loc, Report, SourceId, SourceManager, Span};
+use kola_span::{Diagnostic, Loc, Report, SourceId, Span};
 
-use crate::token::{CommentT, LiteralT, Token, TokenMap, Tokens};
-
-/// The file extension for source files.
-pub const EXTENSION: &str = "kl";
-
-/// The entry source ID and the located token streams of the files loaded from it.
-pub struct TokenOutput<'t> {
-    pub root_id: SourceId,
-    pub token_map: TokenMap<'t>,
-}
-
-/// Lex an entire project starting from the root path.
-///
-/// Uses a worklist approach: starts with the root file, extracts imports,
-/// and pushes imported files onto the worklist. Returns a map of SourceId → Tokens
-/// for all discovered files.
-///
-/// Imports are relative to a directory named after the importing file's stem.
-/// In `foo/main.kl`, `module bar = import bar` loads `foo/main/bar.kl`.
-///
-/// Lexing problems are appended to `report`, and the collected tokens are
-/// returned even when that report has errors.
-///
-/// # Panics
-///
-/// Panics if the entry file cannot be read.
-pub fn tokenize<'t>(
-    source_manager: &'t mut SourceManager,
-    root_path: &Utf8Path,
-    report: &mut Report,
-) -> TokenOutput<'t> {
-    let root = source_manager
-        .fetch(root_path)
-        .expect("Failed to read root file");
-
-    let mut token_map = TokenMap::new();
-    let mut worklist = vec![root];
-
-    while let Some((id, source)) = worklist.pop() {
-        let path = source_manager.get_path(id);
-
-        let name = path.file_stem().unwrap(); // TODO assert that files have the right Extension
-        let import_dir = path.parent().unwrap().join(name); // path is absolute so this mustn't panic
-
-        let mut tokens = Vec::new();
-
-        lex(
-            id,
-            source,
-            &import_dir,
-            &mut tokens,
-            report,
-            &mut worklist,
-            source_manager,
-        );
-
-        token_map.insert(id, tokens);
-    }
-
-    TokenOutput {
-        root_id: root.0,
-        token_map,
-    }
-}
-
-/// Lex the entry and its transitive imports as in [`tokenize`].
-/// Return a report if the entry cannot be read or lexing reports problems.
-pub fn try_tokenize<'t>(
-    source_manager: &'t mut SourceManager,
-    root_path: &Utf8Path,
-) -> Result<TokenOutput<'t>, Report> {
-    let root = match source_manager.fetch(root_path) {
-        Ok(root) => root,
-        Err(_) => {
-            let mut report = Report::new();
-            report.add_issue(Issue::error(format!("Failed to read file: {root_path}"), 0));
-            return Err(report);
-        }
-    };
-
-    let mut token_map = TokenMap::new();
-    let mut report = Report::new();
-    let mut worklist = vec![root];
-
-    while let Some((id, source)) = worklist.pop() {
-        let path = source_manager.get_path(id);
-
-        let name = path.file_stem().unwrap(); // TODO assert that files have the right Extension
-        let import_dir = path.parent().unwrap().join(name); // path is absolute so this mustn't panic
-
-        let mut tokens = Vec::new();
-
-        lex(
-            id,
-            source,
-            &import_dir,
-            &mut tokens,
-            &mut report,
-            &mut worklist,
-            source_manager,
-        );
-
-        token_map.insert(id, tokens);
-    }
-
-    if report.is_empty() {
-        Ok(TokenOutput {
-            root_id: root.0,
-            token_map,
-        })
-    } else {
-        Err(report)
-    }
-}
+use crate::token::{CommentT, LiteralT, Token, Tokens};
 
 /*
  *  ######     #     #     #  #######  ###  #######  #     #
@@ -141,17 +26,9 @@ pub fn try_tokenize<'t>(
  * unexpected runtime behavior or parse failures!
  */
 
-type Worklist = Vec<(SourceId, &'static str)>;
-
-fn lex<'t>(
-    source: SourceId,
-    text: &'t str,
-    import_dir: &Utf8Path,
-    tokens: &mut Tokens<'t>,
-    report: &mut Report,
-    worklist: &mut Worklist,
-    source_manager: &mut SourceManager,
-) {
+/// Lex one source buffer and attach its source ID to the tokens.
+pub fn lex_file<'t>(source: SourceId, text: &'t str, report: &mut Report) -> Tokens<'t> {
+    let mut tokens = Vec::new();
     let mut s = Scanner::new(text);
 
     while !s.done() {
@@ -163,20 +40,11 @@ fn lex<'t>(
         let start = s.cursor();
 
         match s.peek() {
-            Some('#') => lex_comment(&mut s, source, tokens),
-            Some('"') => lex_string(&mut s, source, text, tokens, report),
-            Some(c) if c.is_ascii_digit() => lex_number(&mut s, source, text, tokens),
-            Some(c) if is_ident_start(c) => lex_word(
-                &mut s,
-                source,
-                text,
-                tokens,
-                report,
-                import_dir,
-                worklist,
-                source_manager,
-            ),
-            Some(_) => lex_punct(&mut s, source, tokens, report),
+            Some('#') => lex_comment(&mut s, source, &mut tokens),
+            Some('"') => lex_string(&mut s, source, text, &mut tokens, report),
+            Some(c) if c.is_ascii_digit() => lex_number(&mut s, source, text, &mut tokens),
+            Some(c) if is_ident_start(c) => lex_word(&mut s, source, text, &mut tokens),
+            Some(_) => lex_punct(&mut s, source, &mut tokens, report),
             None => break,
         }
 
@@ -190,6 +58,7 @@ fn lex<'t>(
             ));
         }
     }
+    tokens
 }
 
 fn lex_comment<'t>(s: &mut Scanner<'t>, source: SourceId, tokens: &mut Tokens<'t>) {
@@ -288,66 +157,17 @@ fn is_ident_continue(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-fn lex_word<'t>(
-    s: &mut Scanner<'t>,
-    source: SourceId,
-    text: &'t str,
-    tokens: &mut Tokens<'t>,
-    report: &mut Report,
-    import_dir: &Utf8Path,
-    worklist: &mut Worklist,
-    source_manager: &mut SourceManager,
-) {
+fn lex_word<'t>(s: &mut Scanner<'t>, source: SourceId, text: &'t str, tokens: &mut Tokens<'t>) {
     let start = s.cursor();
     s.eat_while(is_ident_continue);
     let end = s.cursor();
     let word = &text[start..end];
-    let loc = Loc::new(source, Span::new(start, end));
 
     let token = match word {
         // Keywords
         "None" => Token::Atom("None"),
         "module" => Token::Atom("module"),
-        "import" => {
-            // Import as lexer keyword: extract the module name that follows
-            // and push the resolved child file path onto the worklist.
-            s.eat_whitespace();
-            let name_start = s.cursor();
-            let id = if let Some(c) = s.peek() {
-                if is_ident_start(c) {
-                    s.eat_while(is_ident_continue);
-                    let name = &text[name_start..s.cursor()];
-
-                    let child = import_dir.join(name).with_extension(EXTENSION);
-
-                    let Ok(child) = source_manager.fetch(child.as_path()) else {
-                        let loc2 = Loc::new(source, Span::new(name_start, s.cursor()));
-                        report.add_diagnostic(Diagnostic::error(
-                            loc2,
-                            format!("failed to resolve import '{name}'"),
-                        ));
-                        return;
-                    };
-                    worklist.push(child);
-                    child.0
-                } else {
-                    let loc2 = Loc::new(source, Span::new(name_start, name_start + 1));
-                    report.add_diagnostic(Diagnostic::error(
-                        loc2,
-                        "expected module name after 'import'",
-                    ));
-                    return;
-                }
-            } else {
-                let loc2 = Loc::new(source, Span::new(end, end));
-                report.add_diagnostic(Diagnostic::error(
-                    loc2,
-                    "expected module name after 'import'",
-                ));
-                return;
-            };
-            Token::Import(id)
-        }
+        "import" => Token::Atom("import"),
         "effect" => Token::Atom("effect"),
         "type" => Token::Atom("type"),
         "forall" => Token::Atom("forall"),
@@ -380,7 +200,7 @@ fn lex_word<'t>(
         }
     };
 
-    tokens.push((token, loc));
+    tokens.push((token, Loc::new(source, Span::new(start, s.cursor()))));
 }
 
 fn lex_punct<'t>(
@@ -498,27 +318,15 @@ fn lex_punct<'t>(
 #[cfg(test)]
 mod test {
     use camino::Utf8Path;
-    use kola_span::{Report, SourceManager, Span};
+    use kola_span::{Report, SourcePaths, Span};
 
-    use super::lex;
+    use super::lex_file;
     use crate::token::{CommentT, LiteralT, Token, Tokens};
 
     fn tokenize<'t>(text: &'t str) -> (Tokens<'t>, Report) {
-        let path = Utf8Path::new("test.kl");
-        let mut source_manager = SourceManager::from_memory([(path, text)]);
-        let (source, text) = source_manager.fetch(path).unwrap();
-
-        let mut tokens = Vec::new();
+        let source = SourcePaths::default().intern(Utf8Path::new("test.kl"));
         let mut report = Report::new();
-        lex(
-            source,
-            text,
-            Utf8Path::new("."),
-            &mut tokens,
-            &mut report,
-            &mut Vec::new(),
-            &mut source_manager,
-        );
+        let tokens = lex_file(source, text, &mut report);
         (tokens, report)
     }
 

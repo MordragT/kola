@@ -6,7 +6,7 @@ use kola_tree::node::ModuleBody;
 use kola_tree::prelude::*;
 use kola_tree::tree::TotalSpan;
 
-use crate::token::{SemanticToken, SemanticTokens};
+use crate::semantic::{SemanticToken, SemanticTokens};
 
 /// The output boundaries and module scope saved before trying a grammar branch.
 #[derive(Debug, Clone, Copy)]

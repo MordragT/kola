@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 
-use kola_binder::{BoundType, BoundValue, ModuleBindings, ReferenceId};
+use kola_bindings::{BoundType, BoundValue, ModuleBindings, ReferenceId};
 use kola_builtins::BuiltinLexicon;
 use kola_interner::StrInterner;
 use kola_linker::{Root, Target};

@@ -2,7 +2,7 @@
 //!
 //! [`Project`] describes an entry file and its companion sources. Each compiler
 //! pass owns its fixture entry point behind its `fixture` feature, from
-//! `kola_syntax::fixture::parse_project` to `kola_machine::fixture::run_project`.
+//! `kola_parser::fixture::parse_project` to `kola_machine::fixture::run_project`.
 //!
 //! A [`ProjectRun`] keeps one report per pass that ran, along with the source
 //! and name tables. [`Outcome::Stopped`] can contain partial output for inspection.
@@ -12,7 +12,7 @@ use std::iter::once;
 
 use camino::Utf8Path;
 use kola_interner::StrInterner;
-use kola_span::{Report, SourceId, SourceManager};
+use kola_span::{DiagnosticSources, Report, Source, SourceCache, SourceId, SourcePaths};
 
 /// In-memory entry source and optional imports for any compiler fixture.
 pub struct Project<'a> {
@@ -45,10 +45,12 @@ impl<'a> Project<'a> {
         self.path
     }
 
-    /// Make the entry and its companion files available for loading.
-    pub fn source_manager(&self) -> SourceManager {
-        SourceManager::from_memory(
-            once((self.path.as_str(), self.source)).chain(self.imports.iter().copied()),
+    /// Iterate over the entry and explicitly supplied companion files.
+    pub fn files(&self) -> impl Iterator<Item = (&Utf8Path, &str)> {
+        once((self.path, self.source)).chain(
+            self.imports
+                .iter()
+                .map(|&(path, text)| (Utf8Path::new(path), text)),
         )
     }
 }
@@ -73,25 +75,17 @@ pub struct PassReport {
 }
 
 /// The project state shared by all passes that ran.
+#[derive(Default)]
 pub struct ProjectContext {
     /// The entry source once tokenization succeeds.
     pub entry: Option<SourceId>,
     pub names: StrInterner,
-    pub sources: SourceManager,
+    pub paths: SourcePaths,
+    pub sources: SourceCache,
     pub reports: Vec<PassReport>,
 }
 
 impl ProjectContext {
-    /// Set up a fresh run with this project's in-memory files.
-    pub fn new(project: &Project<'_>) -> Self {
-        Self {
-            entry: None,
-            names: StrInterner::default(),
-            sources: project.source_manager(),
-            reports: Vec::new(),
-        }
-    }
-
     /// Return the report if this pass ran.
     ///
     /// `Some` with an empty report means the pass ran without diagnostics.
@@ -101,6 +95,16 @@ impl ProjectContext {
             .iter()
             .find(|entry| entry.pass == pass)
             .map(|entry| &entry.report)
+    }
+}
+
+impl DiagnosticSources for ProjectContext {
+    fn source(&self, id: SourceId) -> Option<&Source> {
+        self.sources.get(id).map(std::sync::Arc::as_ref)
+    }
+
+    fn path(&self, id: SourceId) -> &Utf8Path {
+        self.paths.get(id)
     }
 }
 

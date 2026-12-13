@@ -2,8 +2,8 @@
 
 mod common;
 
-use common::{bind, build_linker, module_expr_site};
-use kola_binder::ReferenceId;
+use common::{bind, link, link_source, module_expr_site};
+use kola_binder::{BoundModuleExpr, ReferenceId};
 use kola_linker::fixture::{Project, link_project};
 use kola_linker::*;
 use kola_tree::node::{Bind, ModuleName, ValueName};
@@ -13,33 +13,30 @@ use kola_tree::node::{Bind, ModuleName, ValueName};
 fn selects_closed_members_of_open_modules() {
     let source = "{ module api = { required : Num, constant = 1, answer = required },
         module ready = api with { required = 2 }, a = api::constant, b = ready::answer }";
-    link_project(&Project::new("test.kl", source)).expect("fixture links");
+    link_source(source);
 }
 
 /// The witness starts at the selected winner and ends at the helper's exact symbolic read.
 #[test]
 fn selected_winner_reports_chain_to_assumption() {
-    let (linker, entry, mut names) = build_linker(
+    let (bound, entry, mut names) = bind(
         "{ module api = { required : Num, private helper = required, answer = helper },
            module caller = { main = api::answer } }",
+        &[],
     );
-    let api = module_expr_site(linker.bound(), entry, ModuleName::new(names.intern("api")));
-    let receiver = linker.receiver_of(api).unwrap();
-    let Receiver::Literal(tree) = receiver else {
+    let api = module_expr_site(&bound, entry, ModuleName::new(names.intern("api")));
+    let BoundModuleExpr::Literal(tree) = bound.module_expr(api) else {
         panic!("expected literal api")
     };
+    let receiver = Receiver::Literal(tree);
     let value = |tree, name| {
-        let header = &linker.bound().module(tree).unwrap().declarations.values[&name];
+        let header = &bound.module(tree).unwrap().declarations.values[&name];
         tree.site(Bind::Value(header.declaration))
     };
     let [answer, helper, required, main] =
         ["answer", "helper", "required", "main"].map(|s| ValueName::new(names.intern(s)));
-    let caller = module_expr_site(
-        linker.bound(),
-        entry,
-        ModuleName::new(names.intern("caller")),
-    );
-    let Receiver::Literal(caller) = linker.receiver_of(caller).unwrap() else {
+    let caller = module_expr_site(&bound, entry, ModuleName::new(names.intern("caller")));
+    let BoundModuleExpr::Literal(caller) = bound.module_expr(caller) else {
         panic!("expected literal caller");
     };
     let main = value(caller, main);
@@ -49,8 +46,7 @@ fn selected_winner_reports_chain_to_assumption() {
         receiver,
     });
     let only_read = |site| {
-        let [read] = linker
-            .bound()
+        let [read] = bound
             .declaration_references(site)
             .unwrap()
             .implementation
@@ -74,7 +70,7 @@ fn selected_winner_reports_chain_to_assumption() {
         selected,
         cause,
         ..
-    })) = linker.resolve(entry.file)
+    })) = link(bound, entry)
     else {
         panic!("expected an open selection");
     };
@@ -92,21 +88,28 @@ fn selected_winner_reports_chain_to_assumption() {
 /// Checking the generated forwarder demands the provider's member in its own receiver.
 #[test]
 fn forwarder_demands_its_anchored_provider() {
-    let (linker, entry, mut names) = build_linker(
+    let (bound, entry, mut names) = bind(
         "{ module provider = { required : Num, x = required },
            module consumer = { x : Num, required = 1 } using provider }",
+        &[],
     );
-    let [provider, consumer] = ["provider", "consumer"].map(|name| {
-        let expr = module_expr_site(linker.bound(), entry, ModuleName::new(names.intern(name)));
-        linker.receiver_of(expr).unwrap()
-    });
+    let [provider, consumer] = ["provider", "consumer"]
+        .map(|name| module_expr_site(&bound, entry, ModuleName::new(names.intern(name))));
+    let BoundModuleExpr::Literal(provider) = bound.module_expr(provider) else {
+        panic!("expected literal provider");
+    };
+    let BoundModuleExpr::Merge { site, .. } = bound.module_expr(consumer) else {
+        panic!("expected composed consumer");
+    };
+    let provider = Receiver::Literal(provider);
+    let consumer = Receiver::Composition(site);
     let key = ValueName::new(names.intern("x")).into();
     let Err(LinkError::Source(SourceLinkError::SelectsOpenMember {
         at,
         selected,
         cause,
         ..
-    })) = linker.resolve(entry.file)
+    })) = link(bound, entry)
     else {
         panic!("expected provider selection to fail")
     };
@@ -149,7 +152,7 @@ fn entry_requires_closure_through_relative_child_reads() {
         selected,
         cause,
         ..
-    })) = Linker::new(bound).unwrap().resolve(entry.file)
+    })) = link(bound, entry)
     else {
         panic!("expected an open entry point");
     };

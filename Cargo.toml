@@ -9,6 +9,7 @@ members = [
 [workspace.dependencies]
 # Kola Crates
 kola-binder = { path = "crates/kola-binder" }
+kola-bindings = { path = "crates/kola-bindings" }
 kola-builtins = { path = "crates/kola-builtins" }
 kola-collections = { path = "crates/kola-collections" }
 kola-driver = { path = "crates/kola-driver" }
@@ -22,7 +23,8 @@ kola-relations = { path = "crates/kola-relations" }
 kola-runtime = { path = "crates/kola-runtime" }
 kola-span = { path = "crates/kola-span" }
 kola-subst = { path = "crates/kola-subst" }
-kola-syntax = { path = "crates/kola-syntax" }
+kola-lexer = { path = "crates/kola-lexer" }
+kola-parser = { path = "crates/kola-parser" }
 kola-tree = { path = "crates/kola-tree" }
 kola-typer = { path = "crates/kola-typer" }
 kola-types = { path = "crates/kola-types" }

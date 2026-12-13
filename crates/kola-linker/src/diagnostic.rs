@@ -1,6 +1,6 @@
 //! Format linker failures and locate source addresses when constructing them.
 
-use kola_binder::{BoundProgram, DeclarationSite, ReferenceId, SourceSite, TreeSite};
+use kola_bindings::{BoundProgram, DeclarationSite, ReferenceId, SourceSite, TreeSite};
 use kola_interner::StrInterner;
 use kola_span::{Diagnostic, Issue, Loc, Report, SourceId};
 use kola_tree::{
@@ -10,12 +10,14 @@ use kola_tree::{
 
 use crate::{At, Definition, ExprSite, OpenDependency, Origin, Receiver, Root};
 
-/// A source failure, an invalid query, or a missing entry file.
+/// A failure during file preparation, linking, or a query.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LinkError {
     Source(SourceLinkError),
     Query(LinkQueryError),
     MissingEntryFile(SourceId),
+    /// The file provider already added the failure to the shared report.
+    Frontend,
 }
 
 /// A module query that could not be answered for the supplied address.
@@ -164,30 +166,31 @@ impl LinkError {
         }
         error.into()
     }
-}
 
-/// Append a source diagnostic or an issue for a failure without a location.
-pub(super) fn report(error: LinkError, names: &StrInterner, report: &mut Report) {
-    let message = match error {
-        LinkError::Source(error) => {
-            report.add_diagnostic(error.into_diagnostic(names));
-            return;
-        }
-        LinkError::MissingEntryFile(_) => "The linker could not find the entry file",
-        LinkError::Query(error) => match error {
-            LinkQueryError::UnknownDeclaration(_) => {
-                "The linker could not find a bound declaration"
+    /// Append this failure to the report unless the file provider already reported it.
+    pub fn report(self, names: &StrInterner, report: &mut Report) {
+        let message = match self {
+            Self::Source(error) => {
+                report.add_diagnostic(error.into_diagnostic(names));
+                return;
             }
-            LinkQueryError::UnknownReceiver(_) => "The linker could not find a module receiver",
-            LinkQueryError::ReceiverNotPrepared(_) => {
-                "The module expression has no prepared receiver"
-            }
-            LinkQueryError::MissingMember(..) => "Module has no such public member",
-            LinkQueryError::Outstanding(..) => "Module member has no winner",
-            LinkQueryError::NoLexicalParent(_) => "Module has no lexical parent",
-        },
-    };
-    report.add_issue(Issue::error(message, 0));
+            Self::Frontend => return,
+            Self::MissingEntryFile(_) => "The linker could not find the entry file",
+            Self::Query(error) => match error {
+                LinkQueryError::UnknownDeclaration(_) => {
+                    "The linker could not find a bound declaration"
+                }
+                LinkQueryError::UnknownReceiver(_) => "The linker could not find a module receiver",
+                LinkQueryError::ReceiverNotPrepared(_) => {
+                    "The module expression has no prepared receiver"
+                }
+                LinkQueryError::MissingMember(..) => "Module has no such public member",
+                LinkQueryError::Outstanding(..) => "Module member has no winner",
+                LinkQueryError::NoLexicalParent(_) => "Module has no lexical parent",
+            },
+        };
+        report.add_issue(Issue::error(message, 0));
+    }
 }
 
 impl SourceLinkError {

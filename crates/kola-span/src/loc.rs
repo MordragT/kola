@@ -1,6 +1,6 @@
 use std::{fmt, ops::Range};
 
-use crate::{Span, source::SourceId};
+use crate::{SourceId, Span};
 
 /// A value paired with its location in a source.
 pub type Located<T> = (T, Loc);

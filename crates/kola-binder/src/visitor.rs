@@ -1,8 +1,8 @@
 //! Bind source occurrences while walking the lexical scopes of one module.
 
 use crate::{
-    BoundType, BoundValue, DeclarationReferences, Declarations, ModuleHead, ReferenceId, Selection,
-    SourceSite, TreeId, bindings::References,
+    BoundType, BoundValue, DeclarationReferences, Declarations, ModuleHead, ReferenceId,
+    References, Selection, SourceSite, TreeId,
 };
 use kola_builtins::{BuiltinType, find_builtin_id};
 use kola_collections::scope::LinearScope;
@@ -70,7 +70,7 @@ impl<'a> ModuleBinder<'a> {
 
     /// Store the declaration's reads before visiting its sibling.
     fn finish_declaration(&mut self, declaration: Bind, annotation: Vec<ReferenceId>) {
-        self.references.by_declaration.insert(
+        self.references.record_declaration(
             declaration,
             DeclarationReferences {
                 implementation: std::mem::take(&mut self.reads),
@@ -103,14 +103,10 @@ impl<'a> ModuleBinder<'a> {
 
         let name = *tree.get(first);
         let head = if self.names.get(name.0) == Some("super") {
-            let Some(parent) = self.source.parent(self.tree_id.module) else {
-                self.report.add_diagnostic(Diagnostic::error(
-                    *tree.get_span(first),
-                    "Module has no lexical parent",
-                ));
-                return;
-            };
-            ModuleHead::Super(TreeId::new(self.tree_id.file, parent))
+            match self.source.parent(self.tree_id.module) {
+                Some(parent) => ModuleHead::Super(TreeId::new(self.tree_id.file, parent)),
+                None => ModuleHead::FileParent,
+            }
         } else if let Some(head) = self.named_head(name, usage) {
             head
         } else {

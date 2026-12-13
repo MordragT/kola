@@ -868,13 +868,25 @@ version = "0.1.0"
 dependencies = [
  "camino",
  "kola-binder",
+ "kola-bindings",
  "kola-builtins",
  "kola-collections",
  "kola-interner",
+ "kola-parser",
  "kola-print",
  "kola-relations",
  "kola-span",
- "kola-syntax",
+ "kola-tree",
+]
+
+[[package]]
+name = "kola-bindings"
+version = "0.1.0"
+dependencies = [
+ "kola-builtins",
+ "kola-interner",
+ "kola-relations",
+ "kola-span",
  "kola-tree",
 ]
 
@@ -912,16 +924,18 @@ version = "0.1.0"
 dependencies = [
  "camino",
  "kola-binder",
+ "kola-bindings",
  "kola-builtins",
  "kola-interner",
  "kola-ir",
+ "kola-lexer",
  "kola-linker",
  "kola-lowerer",
  "kola-machine",
+ "kola-parser",
  "kola-print",
  "kola-runtime",
  "kola-span",
- "kola-syntax",
  "kola-tree",
  "kola-typer",
  "log",
@@ -936,9 +950,9 @@ dependencies = [
  "kola-interner",
  "kola-linker",
  "kola-machine",
+ "kola-parser",
  "kola-runtime",
  "kola-span",
- "kola-syntax",
  "kola-typer",
 ]
 
@@ -967,11 +981,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "kola-lexer"
+version = "0.1.0"
+dependencies = [
+ "camino",
+ "derive_more",
+ "kola-print",
+ "kola-span",
+ "pastey",
+ "serde",
+ "unscanny",
+]
+
+[[package]]
 name = "kola-linker"
 version = "0.1.0"
 dependencies = [
  "camino",
  "kola-binder",
+ "kola-bindings",
  "kola-collections",
  "kola-interner",
  "kola-linker",
@@ -984,7 +1012,7 @@ dependencies = [
 name = "kola-lowerer"
 version = "0.1.0"
 dependencies = [
- "kola-binder",
+ "kola-bindings",
  "kola-builtins",
  "kola-ir",
  "kola-linker",
@@ -1000,8 +1028,9 @@ dependencies = [
  "camino",
  "dashmap",
  "kola-interner",
+ "kola-lexer",
+ "kola-parser",
  "kola-span",
- "kola-syntax",
  "tokio",
  "tower-lsp-server",
  "tracing-subscriber",
@@ -1020,6 +1049,22 @@ dependencies = [
  "kola-machine",
  "kola-runtime",
  "kola-span",
+]
+
+[[package]]
+name = "kola-parser"
+version = "0.1.0"
+dependencies = [
+ "camino",
+ "derive_more",
+ "kola-combinators",
+ "kola-fixture",
+ "kola-interner",
+ "kola-lexer",
+ "kola-span",
+ "kola-tree",
+ "serde",
+ "unescaper",
 ]
 
 [[package]]
@@ -1104,26 +1149,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kola-syntax"
-version = "0.1.0"
-dependencies = [
- "camino",
- "derive_more",
- "indexmap",
- "kola-combinators",
- "kola-fixture",
- "kola-interner",
- "kola-print",
- "kola-span",
- "kola-tree",
- "pastey",
- "serde",
- "thiserror",
- "unescaper",
- "unscanny",
-]
-
-[[package]]
 name = "kola-tree"
 version = "0.1.0"
 dependencies = [
@@ -1146,6 +1171,7 @@ dependencies = [
  "derive_more",
  "enumset",
  "kola-binder",
+ "kola-bindings",
  "kola-builtins",
  "kola-collections",
  "kola-interner",

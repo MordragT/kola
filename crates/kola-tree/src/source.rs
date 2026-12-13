@@ -1,9 +1,10 @@
 use std::fmt;
 
 use indexmap::IndexMap;
+use kola_relations::Id;
 use kola_span::{Loc, SourceId};
 
-use crate::tree::Tree;
+use crate::{node::Bind, tree::Tree};
 
 /// Identifies a module's syntax tree within one source file.
 #[derive(
@@ -38,6 +39,48 @@ impl From<u32> for ModuleKey {
     #[inline]
     fn from(id: u32) -> Self {
         Self::new(id)
+    }
+}
+
+/// Identity of one syntax tree within the loaded files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TreeId {
+    pub file: SourceId,
+    pub module: ModuleKey,
+}
+
+impl TreeId {
+    /// Qualify a file-local module key with the file that owns it.
+    pub fn new(file: SourceId, module: ModuleKey) -> Self {
+        Self { file, module }
+    }
+
+    /// Address a node belonging to this tree.
+    pub fn site<T>(self, node: T) -> TreeSite<T> {
+        TreeSite { tree: self, node }
+    }
+}
+
+/// A tree-local identifier together with the file and module tree that own it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TreeSite<T> {
+    pub tree: TreeId,
+    pub node: T,
+}
+
+/// The address of a typed syntax node.
+pub type SourceSite<T> = TreeSite<Id<T>>;
+
+/// The address of a declaration in any binding namespace.
+pub type DeclarationSite = TreeSite<Bind>;
+
+impl<T> SourceSite<T>
+where
+    Id<T>: Into<Bind>,
+{
+    /// Preserve the source address when referring to a typed declaration across namespaces.
+    pub fn declaration(self) -> DeclarationSite {
+        self.tree.site(self.node.into())
     }
 }
 

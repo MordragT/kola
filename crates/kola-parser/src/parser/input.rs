@@ -1,9 +1,11 @@
+use std::fmt;
+
 use kola_combinators::input::Input;
 use kola_interner::StrInterner;
-use kola_span::{SourceId, Span};
+use kola_span::{SourceId, SourcePaths, Span};
 
 use super::{State, state::StateCheckpoint};
-use crate::token::{Token, Tokens};
+use kola_lexer::token::{Token, Tokens};
 
 /// The cursor and parser state needed to resume before a speculative parse.
 #[derive(Debug, Clone, Copy)]
@@ -13,17 +15,33 @@ pub struct ParseCheckpoint {
 }
 
 /// One file's token stream and the output accumulated by grammar rules.
-#[derive(Debug)]
 pub struct ParseInput<'t> {
     pub source_id: SourceId,
     pub tokens: Vec<(Token<'t>, Span)>,
     pub cursor: usize,
     pub state: State<'t>,
+    pub(super) paths: &'t mut SourcePaths,
+}
+
+impl fmt::Debug for ParseInput<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParseInput")
+            .field("source_id", &self.source_id)
+            .field("tokens", &self.tokens)
+            .field("cursor", &self.cursor)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'t> ParseInput<'t> {
     /// Start parsing the file, skipping comment tokens.
-    pub fn new(source_id: SourceId, tokens: Tokens<'t>, interner: &'t mut StrInterner) -> Self {
+    pub fn new(
+        source_id: SourceId,
+        tokens: Tokens<'t>,
+        interner: &'t mut StrInterner,
+        paths: &'t mut SourcePaths,
+    ) -> Self {
         // TODO: Once doc comments are integrated into the AST, stop filtering
         // CommentT::Doc here and instead handle them in the parser rules so
         // they can be attached to declarations (let, type, module, etc.).
@@ -38,6 +56,7 @@ impl<'t> ParseInput<'t> {
             tokens,
             cursor: 0,
             state: State::new(interner),
+            paths,
         }
     }
 

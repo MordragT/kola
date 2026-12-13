@@ -6,9 +6,8 @@ use kola_interner::StrKey;
 
 use super::ParseInput;
 use super::state::State;
-use crate::token::{
-    CloseT, Ctrl, CtrlT, Kw, KwT, LiteralT, Op, OpT, OpenT, SemanticToken, Symbol, Token,
-};
+use crate::semantic::{SemanticToken, Symbol};
+use kola_lexer::token::{CloseT, Ctrl, CtrlT, Kw, KwT, LiteralT, Op, OpT, OpenT, Token};
 
 pub const fn op<'t>(op: OpT<'t>) -> impl const Combinator<ParseInput<'t>, Op> + Clone {
     just(op.0)

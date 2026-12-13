@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+kola-bindings.workspace = true
 kola-builtins.workspace = true
 kola-ir.workspace = true
 kola-runtime.workspace = true
@@ -13,7 +14,8 @@ kola-binder.workspace = true
 kola-linker.workspace = true
 kola-interner.workspace = true
 kola-span.workspace = true
-kola-syntax.workspace = true
+kola-lexer.workspace = true
+kola-parser.workspace = true
 kola-tree.workspace = true
 kola-print.workspace = true
 kola-typer.workspace = true

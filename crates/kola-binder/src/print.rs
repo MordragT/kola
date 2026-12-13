@@ -30,6 +30,7 @@ impl<'a> Decorator<'a> for BindingDecorator<'a> {
                 ModuleHead::Public(_) => "public module head".into(),
                 ModuleHead::Private(site) => site_label("private module head", *site),
                 ModuleHead::Lexical(site) => site_label("lexical module head", *site),
+                ModuleHead::FileParent => "super at file root".into(),
                 ModuleHead::Super(tree) => format!("super in {} {}", tree.file, tree.module),
             }),
             AnyId::TypeName(id) => self

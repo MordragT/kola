@@ -5,13 +5,14 @@ edition = "2024"
 description = "Receiver-aware module resolution for Kola (implementation sketch)"
 
 [features]
-fixture = ["kola-binder/fixture"]
+fixture = ["dep:kola-binder", "kola-binder/fixture"]
 
 [dependencies]
+kola-bindings.workspace = true
 kola-collections.workspace = true
 kola-interner.workspace = true
 kola-print.workspace = true
-kola-binder.workspace = true
+kola-binder = { workspace = true, optional = true }
 kola-span.workspace = true
 kola-tree.workspace = true
 
