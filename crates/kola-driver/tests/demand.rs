@@ -38,6 +38,25 @@ impl FileSystem for RecordingFileSystem {
 }
 
 #[test]
+fn type_check_prints_quantifiers_and_patterns() {
+    let mut fs = MockFileSystem::new();
+    fs.add_file(
+        "/main.kl".into(),
+        r#"{
+            get : forall (r : Row) . { name : Str | r } -> Str =
+                fn record => case record | { name, ... } => name,
+            main = let name = (get { name = "Kola" }) in case name | _ => name,
+        }"#
+        .into(),
+    );
+    let mut workspace = Workspace::new(fs);
+    let typed = Driver::default()
+        .type_check(&mut workspace, "/main.kl")
+        .unwrap();
+    assert!(typed.is_some());
+}
+
+#[test]
 fn compile_reads_only_the_files_required_by_main() {
     let reads = Rc::new(RefCell::new(Vec::new()));
     let mut files = MockFileSystem::new();

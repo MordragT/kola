@@ -16,16 +16,18 @@ use crate::nodes::TypedNodes;
 pub struct TypeDecorator<'a>(pub &'a TypedNodes);
 
 impl TypeDecorator<'_> {
-    /// Format the annotation assigned to a node by inference.
+    /// Format a node's annotation when inference recorded one.
     fn annotation<'a, T: 'static, V: Display + 'static>(
         &self,
         id: Id<T>,
         arena: &'a Bump,
-    ) -> Notation<'a>
+    ) -> Option<Notation<'a>>
     where
         TypedNodes: PartialRelation<T, V>,
     {
-        self.0.get_unchecked::<T, V>(id).green().display_in(arena)
+        self.0
+            .get_opt::<T, V>(id)
+            .map(|ty| ty.green().display_in(arena))
     }
 }
 
@@ -78,7 +80,6 @@ impl<'a> Decorator<'a> for TypeDecorator<'a> {
 
             // Types
             AnyId::QualifiedType(id) => self.annotation::<_, PolyType>(id, arena),
-            AnyId::TypeVar(id) => self.annotation::<_, PolyType>(id, arena),
             AnyId::LabelOrVar(id) => self.annotation::<_, LabelOrVar>(id, arena),
             AnyId::RecordFieldType(id) => self.annotation::<_, LabeledType>(id, arena),
             AnyId::RecordType(id) => self.annotation::<_, MonoType>(id, arena),
@@ -95,7 +96,10 @@ impl<'a> Decorator<'a> for TypeDecorator<'a> {
             AnyId::ValueBind(id) => self.annotation::<_, PolyType>(id, arena),
             AnyId::TypeBind(id) => self.annotation::<_, PolyType>(id, arena),
 
-            _ => return notation,
+            _ => None,
+        };
+        let Some(ty) = ty else {
+            return notation;
         };
 
         let single = [notation.clone(), arena.notate(" : "), ty.clone()]

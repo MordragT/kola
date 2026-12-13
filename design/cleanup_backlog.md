@@ -2,12 +2,10 @@
 
 ## Correctness and diagnostics
 
-- [ ] Fix the typed printer panic on quantified annotations. Both `kola
-  type-check examples/overview.kl` and `kola type-check prelude/prelude.kl`
-  reach the printer and panic with `typed metadata missing`. In the overview
-  backtrace, `TypeDecorator` requests `PolyType` metadata for the name of a
-  `forall` binder. Check which syntax nodes inference actually annotates and
-  make the decorator handle unannotated syntax. Verify both commands.
+- [x] Fix the typed printer panic on unannotated syntax. The
+  `forall` binding carries an annotation on `TypeVarBind`. Individual
+  wildcard patterns and shorthand record fields can also lack annotations.
+  The decorator now prints annotations only where inference recorded them.
   [Type decorator](../crates/kola-typer/src/print.rs)
 - [ ] Tie the record-edit builtin schemes to their inputs. For example,
   `let r = (record_insert { label = 'a, value = 42, record = {} }) in r.missing`
