@@ -110,6 +110,10 @@ impl Workspace {
         &self.files.names
     }
 
+    pub(super) fn paths(&self) -> &SourcePaths {
+        &self.files.paths
+    }
+
     pub(super) fn report(&self) -> &Report {
         &self.report
     }

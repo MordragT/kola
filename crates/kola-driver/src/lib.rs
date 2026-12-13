@@ -17,7 +17,10 @@ use kola_bindings::BoundProgram;
 use kola_interner::StrInterner;
 use kola_ir::print::render_ir;
 use kola_lexer::token::{TokenPrinter, Tokens};
-use kola_linker::{Definition, LinkMode, LinkedProgram, Origin, print::LinkDecorator};
+use kola_linker::{
+    Definition, LinkMode, LinkedProgram, Origin,
+    print::{LinkDecorator, declaration_label},
+};
 use kola_lowerer::module::Program;
 use kola_machine::machine::{Ctx, Machine};
 use kola_print::{PrintOptions, prelude::*};
@@ -121,12 +124,7 @@ impl Driver {
         self.command(workspace, path.as_ref(), |driver, workspace, entry| {
             let program = workspace.link(entry, LinkMode::Project)?;
             let declarations = program.definitions().map(|definition| (definition, None));
-            driver.print_declarations(
-                workspace.names(),
-                &program,
-                "Linked declaration",
-                declarations,
-            );
+            driver.print_declarations(workspace, &program, "Linked declaration", declarations);
             Some(program)
         })
     }
@@ -145,12 +143,7 @@ impl Driver {
                     .nodes(definition)
                     .map(|nodes| (definition, Some(nodes)))
             });
-            driver.print_declarations(
-                workspace.names(),
-                &program,
-                "Typed declaration",
-                declarations,
-            );
+            driver.print_declarations(workspace, &program, "Typed declaration", declarations);
             Some(typed)
         })
     }
@@ -250,11 +243,15 @@ impl Driver {
     /// Print the chosen written definitions with their contextual annotations.
     fn print_declarations<'a>(
         &self,
-        names: &StrInterner,
+        workspace: &Workspace,
         program: &LinkedProgram,
         heading: &str,
         declarations: impl Iterator<Item = (Definition, Option<&'a TypedNodes>)>,
     ) {
+        let names = workspace.names();
+        let paths = workspace.paths();
+        let working_dir = std::env::current_dir().ok();
+        let base = working_dir.as_deref();
         let bound = program.bound();
         for (definition, nodes) in declarations {
             let Origin::Written(site) = definition.origin else {
@@ -264,7 +261,9 @@ impl Driver {
                 .module(site.tree)
                 .expect("a written declaration was bound");
             let binding = BindingDecorator(bindings);
-            let linked = LinkDecorator::new(program, definition, names);
+            let linked = LinkDecorator::new(program, definition, names, paths, base);
+            let label = declaration_label(program, definition, names, paths, base)
+                .expect("a written declaration has a label");
             let types = nodes.map(TypeDecorator);
             let mut decorators = Decorators::new().with(&binding).with(&linked);
             if let Some(types) = &types {
@@ -275,7 +274,7 @@ impl Driver {
                 bound.tree(site.tree),
                 &site.node,
                 decorators,
-                Some(format_args!("{heading} {:?}", definition.receiver)),
+                Some(format_args!("{heading} {label}")),
             );
         }
     }

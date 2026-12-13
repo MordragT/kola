@@ -2,11 +2,12 @@
 
 mod common;
 
-use common::{bind, link, link_source, module_expr_site};
+use common::{bind, link, module_expr_site};
 use kola_binder::{DeclarationSite, ReferenceId, TreeId};
 use kola_interner::StrInterner;
 use kola_linker::fixture::{Project, link_project};
 use kola_linker::*;
+use kola_span::SourcePaths;
 use kola_tree::node::*;
 
 /// Source-derived expectations, independent of the linker's winner selection.
@@ -22,15 +23,19 @@ struct Example {
 
 impl Example {
     /// Identify the handwritten bodies and the two distinct backend literals from syntax.
-    fn build() -> (LinkedProgram, Self, StrInterner) {
-        let (program, entry, mut names) = link_source(
+    fn build() -> (LinkedProgram, Self, StrInterner, SourcePaths) {
+        let (program, context) = link_project(&Project::new(
+            "/fixtures/test.kl",
             "{
             module base = { module backend = { n = 1 }, run = backend::n },
             module dev = { module backend = { n = 2 } } over base,
             main = dev::run,
         }",
-        );
+        ))
+        .expect("fixture links");
+        let mut names = context.names;
         let bound = program.bound();
+        let entry = bound.root(context.entry.unwrap()).unwrap();
         let base_expr = module_expr_site(bound, entry, ModuleName::new(names.intern("base")));
         let dev_expr = module_expr_site(bound, entry, ModuleName::new(names.intern("dev")));
         let literal = |expr: ExprSite| {
@@ -59,7 +64,7 @@ impl Example {
             dev_backend: backend_in(replacement),
             n: ValueName::new(names.intern("n")),
         };
-        (program, example, names)
+        (program, example, names, context.paths)
     }
 
     /// Check the exact written target and receiver of every concrete read in the fixture.
@@ -107,7 +112,7 @@ impl Example {
 /// A successful whole-program resolve must publish the same answers without manual preparation.
 #[test]
 fn resolve_publishes_both_receivers() {
-    let (program, example, _) = Example::build();
+    let (program, example, _, _) = Example::build();
     assert_eq!(program.entry(), Receiver::Literal(example.entry));
     assert_eq!(
         program.entry_definition(),
@@ -150,17 +155,18 @@ fn resolve_publishes_both_receivers() {
 #[test]
 fn decorator_prints_the_effective_target() {
     use kola_binder::print::BindingDecorator;
-    use kola_linker::print::LinkDecorator;
+    use kola_linker::print::{LinkDecorator, declaration_label};
     use kola_print::prelude::*;
     use kola_tree::print::{Decorators, TreePrinter};
 
-    let (program, example, names) = Example::build();
+    let (program, example, names, paths) = Example::build();
     let changed = program.receiver_of(example.dev_expr).unwrap();
     let tree = program.bound().tree(example.run.tree);
     let Bind::Value(run) = example.run.node else {
         panic!("expected a value definition");
     };
     let binding = BindingDecorator(program.bound().module(example.run.tree).unwrap());
+    let base = Some(std::path::Path::new("/fixtures"));
     for (receiver, expected, other) in [
         (
             Receiver::Literal(example.run.tree),
@@ -173,17 +179,29 @@ fn decorator_prints_the_effective_target() {
             origin: Origin::Written(example.run),
             receiver,
         };
-        let link = LinkDecorator::new(&program, definition, &names);
+        let link = LinkDecorator::new(&program, definition, &names, &paths, base);
+        let heading = declaration_label(&program, definition, &names, &paths, base).unwrap();
+        assert!(heading.starts_with(&format!("run  test.kl[{}]", example.run.tree.module)));
+        assert_eq!(heading.contains(" in test.kl["), receiver == changed);
+        let absolute = declaration_label(&program, definition, &names, &paths, None).unwrap();
+        assert!(
+            absolute.starts_with("run  /fixtures/test.kl["),
+            "{absolute}"
+        );
         let decorators = Decorators::new().with(&binding).with(&link);
         let printer = TreePrinter::new(tree, &names, decorators, false);
         let text = printer.render(&run, PrintOptions::default(), &Bump::new());
         assert!(text.contains(&"@qualified".red().to_string()), "{text}");
         assert!(
-            text.contains(&format!("at {} {}", expected.file, expected.module)),
+            text.contains(&format!(
+                "{} test.kl[{}]#",
+                "$value".cyan(),
+                expected.module
+            )),
             "{text}"
         );
         assert!(
-            !text.contains(&format!("at {} {}", other.file, other.module)),
+            !text.contains(&format!("test.kl[{}]#", other.module)),
             "{text}"
         );
     }
@@ -345,10 +363,7 @@ fn decorator_prints_symbolic_reads_and_operand_targets() {
         .map(|name| module_expr_site(bound, entry, ModuleName::new(names.intern(name))));
     let api = program.receiver_of(api).unwrap();
     let arena = Bump::new();
-    for (name, expected) in [
-        ("answer", "assumption required"),
-        ("project", "assumption read"),
-    ] {
+    for (name, expected) in [("answer", "required"), ("project", "read")] {
         let key = ValueName::new(names.intern(name)).into();
         let definition = program.winner(api, key).unwrap();
         let Origin::Written(site) = definition.origin else {
@@ -357,7 +372,7 @@ fn decorator_prints_symbolic_reads_and_operand_targets() {
         let Bind::Value(id) = site.node else {
             panic!("expected value declaration")
         };
-        let decorator = LinkDecorator::new(&program, definition, &names);
+        let decorator = LinkDecorator::new(&program, definition, &names, &context.paths, None);
         let printer = TreePrinter::new(
             program.bound().tree(site.tree),
             &names,
@@ -365,7 +380,10 @@ fn decorator_prints_symbolic_reads_and_operand_targets() {
             false,
         );
         let text = printer.render(&id, PrintOptions::default(), &arena);
-        assert!(text.contains(expected), "{text}");
+        assert!(
+            text.contains(&format!("{} {expected}", "$requires".cyan())),
+            "{text}"
+        );
     }
 
     let definition = program
@@ -374,7 +392,7 @@ fn decorator_prints_symbolic_reads_and_operand_targets() {
             ModuleName::new(names.intern("alias")).into(),
         )
         .unwrap();
-    let decorator = LinkDecorator::new(&program, definition, &names);
+    let decorator = LinkDecorator::new(&program, definition, &names, &context.paths, None);
     let printer = TreePrinter::new(
         program.bound().tree(alias.tree),
         &names,
@@ -382,5 +400,5 @@ fn decorator_prints_symbolic_reads_and_operand_targets() {
         false,
     );
     let text = printer.render(&alias.node, PrintOptions::default(), &arena);
-    assert!(text.contains("module operand to"), "{text}");
+    assert!(text.contains(&"$module".cyan().to_string()), "{text}");
 }

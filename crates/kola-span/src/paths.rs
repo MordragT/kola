@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, path::Path};
 
 use camino::Utf8Path;
 use kola_interner::{PathInterner, PathKey};
@@ -34,5 +34,12 @@ impl SourcePaths {
     /// Get the path registered for a source key.
     pub fn get(&self, id: SourceId) -> &Utf8Path {
         self.0[id].as_path()
+    }
+
+    /// Return the registered path relative to `base` when it lies under that directory.
+    pub fn display_path(&self, id: SourceId, base: Option<&Path>) -> &Path {
+        let path = self.get(id).as_std_path();
+        base.and_then(|base| path.strip_prefix(base).ok())
+            .unwrap_or(path)
     }
 }
