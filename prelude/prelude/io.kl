@@ -1,15 +1,6 @@
 {
     type Result = forall a b . super::result::Result a b,
 
-    # Todo this definition doesn't currently work,
-    # because the supplied Result type can not be resolved
-    # https://github.com/MordragT/kola/issues/68
-    #export effect type Io = {
-    #    print : Str -> Unit,
-    #    read_file : Str -> Result Str Str,
-    #    write_file : Str -> Str -> Result Unit Str,
-    #},
-
     debug : forall a . a -> a = io_debug,
 
     read_file : Str -> Result Str Str = io_read_file,

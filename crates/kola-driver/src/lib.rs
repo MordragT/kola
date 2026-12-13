@@ -245,7 +245,7 @@ impl Driver {
     }
 
     fn print_tokens(&self, text: &str, tokens: &Tokens) {
-        TokenPrinter(self.print_options, text).print(tokens, self.print_options, &self.arena);
+        TokenPrinter(text).print(tokens, self.print_options, &self.arena);
     }
 
     /// Print the chosen written definitions with their contextual annotations.
