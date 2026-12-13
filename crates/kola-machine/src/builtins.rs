@@ -364,8 +364,8 @@ pub fn record_insert(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, St
         return Err("record_insert requires 'record' field with a record".to_owned());
     };
 
-    heap.records.insert(record, label_key, value);
-    Ok(Value::Record(record))
+    let updated = heap.records.insert(record, label_key, value);
+    Ok(Value::Record(Some(updated)))
 }
 
 pub fn record_remove(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, String> {
@@ -387,8 +387,11 @@ pub fn record_remove(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, St
         return Err("record_remove requires 'record' field with a record".to_owned());
     };
 
-    heap.records.remove(record, label_key);
-    Ok(Value::Record(record))
+    let updated = heap
+        .records
+        .remove(record, label_key)
+        .map_or(record, |(_, updated)| updated);
+    Ok(Value::Record(updated))
 }
 
 pub fn record_rename(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, String> {
@@ -418,8 +421,8 @@ pub fn record_rename(arg: Value, heap: &mut Heap, ctx: &Ctx) -> Result<Value, St
     };
 
     if let Some((value, record)) = heap.records.remove(record, from_key) {
-        heap.records.insert(record, to_key, value);
-        Ok(Value::Record(record))
+        let updated = heap.records.insert(record, to_key, value);
+        Ok(Value::Record(Some(updated)))
     } else {
         Err(format!(
             "Field '{}' not found in record",

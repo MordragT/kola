@@ -151,6 +151,25 @@ fn numeric_fold_rejects_fractional_and_non_finite_counts() {
 }
 
 #[test]
+fn record_builtins_return_the_edited_record() {
+    let (value, heap) = evaluate(
+        "let inserted = (record_insert { label = 'c, value = 42, record = { a = 1 } }) in
+         let removed = (record_remove { label = 'a, record = inserted }) in
+         (record_rename { from = 'c, to = 'b, record = removed })",
+    );
+    let Value::Record(record) = value else {
+        panic!("expected a record, got {value:?}");
+    };
+    let key = heap.strings.interner.lookup("b").unwrap();
+    assert_eq!(heap.records.get_value(record, key), Some(Value::Num(42.0)));
+    assert_eq!(heap.records.len(record), 1);
+    assert_eq!(
+        evaluate("(record_remove { label = 'a, record = { a = 1 } })").0,
+        Value::Record(None),
+    );
+}
+
+#[test]
 fn record_updates_report_zero_divisors() {
     for (operator, divisor, expected) in [
         ("/=", "0", "Division by zero"),
