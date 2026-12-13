@@ -66,7 +66,6 @@ impl Driver {
             };
             let checkpoint = workspace.report().checkpoint();
             let tokens = workspace.lex(file, source.text());
-            driver.print_tokens(source.text(), &tokens);
             if workspace.report().has_messages_since(checkpoint) {
                 return;
             }

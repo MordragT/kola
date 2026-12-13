@@ -18,7 +18,8 @@ mod notate;
 ///
 /// Named fields support `skip`, `display`, and `custom = "function_name"` in
 /// their `#[notate(...)]` attributes. By default, the macro calls the context's
-/// `Notate` implementation for the field type.
+/// `Notate` implementation for the field type. Fields rendered with
+/// `Arena::empty()` omit their label and separator.
 #[proc_macro_derive(Notate, attributes(notate))]
 pub fn derive_notate(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

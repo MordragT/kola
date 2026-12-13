@@ -340,6 +340,7 @@ fn renders_bound_names() {
 
     let (program, context) = bind(
         "{ module api = { n = 1 }, private x = 1, fn_value : Num -> Num = fn arg => arg,
+           read : forall (r : Row) . { n : Num | r } -> Num = fn record => record.n,
            answer = x, from_api = api::n }",
     )
     .expect("fixture binds");
@@ -353,15 +354,29 @@ fn renders_bound_names() {
         false,
     );
     let rendered = printer.render(&tree.root_id(), PrintOptions::default(), &Bump::new());
-    for annotation in [
-        "builtin Num",
-        "local value",
-        "private value",
-        "public module head",
-        "qualified value",
+    for (field, count) in [
+        ("vis =", 1),
+        ("ty_scheme =", 2),
+        ("module_path =", 1),
+        ("field_path =", 1),
     ] {
+        assert_eq!(
+            rendered.matches(field).count(),
+            count,
+            "{field} in {rendered}"
+        );
+    }
+    for (tag, target) in [
+        ("@builtin", " Num"),
+        ("@local", " #"),
+        ("@private", " #"),
+        ("@public", ""),
+        ("@qualified", ""),
+        ("@row-param", " #"),
+    ] {
+        let annotation = format!("{}{target}", tag.red());
         assert!(
-            rendered.contains(annotation),
+            rendered.contains(&annotation),
             "missing {annotation:?} in {rendered}"
         );
     }

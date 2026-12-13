@@ -88,6 +88,11 @@ impl<'a> Notation<'a> {
         Self { inner }
     }
 
+    /// Whether this is the empty fragment returned by [`Arena::empty`].
+    pub fn is_empty(&self) -> bool {
+        matches!(self.inner.as_ref(), NotationRepr::Empty)
+    }
+
     /// Use the preferred option of every choice in this notation, regardless of width.
     /// Explicit newlines still produce line breaks. To keep the result on one line,
     /// use preferred layouts that contain no explicit newlines.

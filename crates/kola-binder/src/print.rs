@@ -13,44 +13,49 @@ impl<'a> Decorator<'a> for BindingDecorator<'a> {
     fn decorate(&self, notation: Notation<'a>, id: AnyId, arena: &'a Bump) -> Notation<'a> {
         let binding = match id {
             AnyId::QualifiedExpr(id) => self.0.value_reference(id).map(|binding| match binding {
-                BoundValue::Local(site) => site_label("local value", *site),
-                BoundValue::Builtin(builtin) => format!("builtin {builtin}"),
-                BoundValue::Private(site) => site_label("private value", *site),
-                BoundValue::Public(_) => "public value".into(),
-                BoundValue::Qualified(_) => "qualified value".into(),
+                BoundValue::Local(site) => ("@local", Some(format!("#{}", site.node.id()))),
+                BoundValue::Builtin(builtin) => ("@builtin", Some(builtin.to_string())),
+                BoundValue::Private(site) => ("@private", Some(format!("#{}", site.node.id()))),
+                BoundValue::Public(_) => ("@public", None),
+                BoundValue::Qualified(_) => ("@qualified", None),
             }),
             AnyId::QualifiedType(id) => self.0.type_reference(id).map(|binding| match binding {
-                BoundType::Local(site) => site_label("type parameter", *site),
-                BoundType::Builtin(builtin) => format!("builtin {builtin}"),
-                BoundType::Private(site) => site_label("private type", *site),
-                BoundType::Public(_) => "public type".into(),
-                BoundType::Qualified(_) => "qualified type".into(),
+                BoundType::Local(site) => ("@type-param", Some(format!("#{}", site.node.id()))),
+                BoundType::Builtin(builtin) => ("@builtin", Some(builtin.to_string())),
+                BoundType::Private(site) => ("@private", Some(format!("#{}", site.node.id()))),
+                BoundType::Public(_) => ("@public", None),
+                BoundType::Qualified(_) => ("@qualified", None),
             }),
             AnyId::ModulePath(id) => self.0.module_path(id).map(|head| match head {
-                ModuleHead::Public(_) => "public module head".into(),
-                ModuleHead::Private(site) => site_label("private module head", *site),
-                ModuleHead::Lexical(site) => site_label("lexical module head", *site),
-                ModuleHead::FileParent => "super at file root".into(),
-                ModuleHead::Super(tree) => format!("super in {} {}", tree.file, tree.module),
+                ModuleHead::Public(_) => ("@public", None),
+                ModuleHead::Private(site) => ("@private", Some(format!("#{}", site.node.id()))),
+                ModuleHead::Lexical(site) => ("@module", Some(site_label(*site))),
+                ModuleHead::FileParent => ("@parent", None),
+                ModuleHead::Super(tree) => {
+                    ("@parent", Some(format!("{}/{}", tree.file, tree.module)))
+                }
             }),
             AnyId::TypeName(id) => self
                 .0
                 .row_variable(id)
-                .map(|site| site_label("row parameter", *site)),
+                .map(|site| ("@row-param", Some(format!("#{}", site.node.id())))),
             AnyId::TypeVar(id) => self
                 .0
                 .label_variable(id)
-                .map(|site| site_label("label parameter", *site)),
+                .map(|site| ("@label", Some(format!("#{}", site.node.id())))),
             _ => None,
         };
-        let Some(binding) = binding else {
+        let Some((tag, target)) = binding else {
             return notation;
         };
-        let binding = binding.display_in(arena);
-        let inline = [notation.clone(), arena.notate(" @ "), binding.clone()]
+        let target = target
+            .map(|target| format_args!(" {target}").display_in(arena))
+            .or_not(arena);
+        let binding = tag.red().display_in(arena).then(target, arena);
+        let inline = [notation.clone(), arena.just(' '), binding.clone()]
             .concat_in(arena)
             .flatten(arena);
-        let wrapped = [notation, arena.newline(), arena.notate("@ "), binding]
+        let wrapped = [notation, arena.newline(), binding]
             .concat_in(arena)
             .indent(arena);
         inline.or(wrapped, arena)
@@ -58,11 +63,6 @@ impl<'a> Decorator<'a> for BindingDecorator<'a> {
 }
 
 /// Identify a lexical declaration by its file, tree, and typed node number.
-fn site_label<T>(description: &str, site: SourceSite<T>) -> String {
-    format!(
-        "{description} {} {} node {}",
-        site.tree.file,
-        site.tree.module,
-        site.node.id()
-    )
+fn site_label<T>(site: SourceSite<T>) -> String {
+    format!("{}/{}#{}", site.tree.file, site.tree.module, site.node.id())
 }

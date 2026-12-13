@@ -177,7 +177,7 @@ fn decorator_prints_the_effective_target() {
         let decorators = Decorators::new().with(&binding).with(&link);
         let printer = TreePrinter::new(tree, &names, decorators, false);
         let text = printer.render(&run, PrintOptions::default(), &Bump::new());
-        assert!(text.contains("qualified value"), "{text}");
+        assert!(text.contains(&"@qualified".red().to_string()), "{text}");
         assert!(
             text.contains(&format!("at {} {}", expected.file, expected.module)),
             "{text}"

@@ -53,8 +53,8 @@ fn generate_struct_notate(
         Fields::Named(fields_named) => {
             let field_destructure = generate_field_destructure(fields_named)?;
             let field_bindings = generate_field_bindings(fields_named)?;
-            let single_repr = generate_single_representation(fields_named)?;
-            let multi_repr = generate_multi_representation(fields_named)?;
+            let single_repr = generate_representation(fields_named, quote!(arena.just(' ')))?;
+            let multi_repr = generate_representation(fields_named, quote!(arena.newline()))?;
 
             Ok(quote! {
                 let #struct_name { #field_destructure } = value;
@@ -152,7 +152,10 @@ fn generate_single_field_binding(field_attrs: &FieldAttributes) -> syn::Result<T
     })
 }
 
-fn generate_single_representation(fields: &FieldsNamed) -> syn::Result<TokenStream2> {
+fn generate_representation(
+    fields: &FieldsNamed,
+    separator: TokenStream2,
+) -> syn::Result<TokenStream2> {
     let mut parts = Vec::new();
 
     for field in &fields.named {
@@ -167,37 +170,15 @@ fn generate_single_representation(fields: &FieldsNamed) -> syn::Result<TokenStre
         let binding_name = quote::format_ident!("{}_notation", field_name);
 
         parts.push(quote! {
-            [
-                arena.just(' '),
-                format_args!("{} = ", #field_name_str).display_in(arena),
-                #binding_name.clone(),
-            ].concat_in(arena)
-        });
-    }
-
-    Ok(quote! { #(#parts),* })
-}
-
-fn generate_multi_representation(fields: &FieldsNamed) -> syn::Result<TokenStream2> {
-    let mut parts = Vec::new();
-
-    for field in &fields.named {
-        let field_name = field.ident.as_ref().unwrap();
-        let field_attrs = parse_field_attributes(&field.attrs)?;
-
-        if field_attrs.skip {
-            continue;
-        }
-
-        let field_name_str = field_name.to_string();
-        let binding_name = quote::format_ident!("{}_notation", field_name);
-
-        parts.push(quote! {
-            [
-                arena.newline(),
-                format_args!("{} = ", #field_name_str).display_in(arena),
-                #binding_name,
-            ].concat_in(arena)
+            if #binding_name.is_empty() {
+                arena.empty()
+            } else {
+                [
+                    #separator,
+                    format_args!("{} = ", #field_name_str).display_in(arena),
+                    #binding_name.clone(),
+                ].concat_in(arena)
+            }
         });
     }
 
