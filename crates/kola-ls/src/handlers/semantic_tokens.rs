@@ -1,4 +1,4 @@
-use kola_lexer::token::Ctrl;
+use kola_parser::semantic::Ctrl;
 use kola_parser::semantic::{Literal, SemanticToken, Symbol};
 use kola_span::{Located, Source};
 use tower_lsp_server::ls_types as ls;

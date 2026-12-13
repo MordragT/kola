@@ -23,7 +23,7 @@ pub fn parse_project(project: &Project<'_>) -> ProjectRun<TreeMap> {
         if lex.checkpoint() != checkpoint {
             continue;
         }
-        let input = ParseInput::new(file, tokens, &mut context.names, &mut context.paths);
+        let input = ParseInput::new(file, text, tokens, &mut context.names, &mut context.paths);
         let parsed = parse(input, &mut report);
         report.append(parsed.recovered);
         if let Some(tree) = parsed.tree {

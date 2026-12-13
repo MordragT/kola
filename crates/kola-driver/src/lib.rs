@@ -16,7 +16,7 @@ use kola_binder::print::BindingDecorator;
 use kola_bindings::BoundProgram;
 use kola_interner::StrInterner;
 use kola_ir::print::render_ir;
-use kola_lexer::token::TokenPrinter;
+use kola_lexer::token::{TokenPrinter, Tokens};
 use kola_linker::{Definition, LinkMode, LinkedProgram, Origin, print::LinkDecorator};
 use kola_lowerer::module::Program;
 use kola_machine::machine::{Ctx, Machine};
@@ -48,7 +48,7 @@ impl Driver {
     ) -> io::Result<()> {
         self.for_files(workspace, paths, |driver, workspace, file| {
             if let Some(source) = Self::read_source(workspace, file) {
-                driver.print_tokens(&workspace.lex(file, source.text()));
+                driver.print_tokens(source.text(), &workspace.lex(file, source.text()));
             }
         })
     }
@@ -66,11 +66,11 @@ impl Driver {
             };
             let checkpoint = workspace.report().checkpoint();
             let tokens = workspace.lex(file, source.text());
-            driver.print_tokens(&tokens);
+            driver.print_tokens(source.text(), &tokens);
             if workspace.report().has_messages_since(checkpoint) {
                 return;
             }
-            if let Some(tree) = workspace.parse(file, tokens) {
+            if let Some(tree) = workspace.parse(file, source.text(), tokens) {
                 let root = tree.root_tree();
                 driver.print_tree(
                     workspace.names(),
@@ -244,8 +244,8 @@ impl Driver {
         }
     }
 
-    fn print_tokens(&self, tokens: &kola_lexer::token::Tokens<'_>) {
-        TokenPrinter(self.print_options).print(tokens, self.print_options, &self.arena);
+    fn print_tokens(&self, text: &str, tokens: &Tokens) {
+        TokenPrinter(self.print_options, text).print(tokens, self.print_options, &self.arena);
     }
 
     /// Print the chosen written definitions with their contextual annotations.

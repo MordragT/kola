@@ -1,17 +1,13 @@
 # kola-lexer
 
-The lexer scans one Kola source buffer into tokens with byte spans. The parser
-uses those spans for diagnostics and interprets punctuation according to its
-grammatical context.
+The lexer scans one Kola source buffer into tokens with a lexical kind and a
+byte span. A token's `lexeme` method borrows the exact spelling from that
+buffer. The parser uses the span for diagnostics and assigns each matched
+word or punctuation mark its role in the grammar.
 
-For example, `import list` produces an `import` keyword and the lowercase
-symbol `list`. Deciding how that name maps to a file happens after lexing.
+For example, `import list` produces two word tokens. The grammar matches
+`import` as a keyword and accepts `list` as a lowercase module name. The
+punctuation vocabulary is matched longest-first, so `<=` is one token.
 
-## Future work
-
-If the language server needs to retain token streams between edits, tokens
-could store byte ranges into an owned source snapshot. A retained stream
-would keep its snapshot alive and recover spellings by slicing it on demand.
-That representation would let the stream own its source without storing
-references into itself. Today, lexing and parsing share a borrow of the
-source buffer, so tokens can carry string slices directly.
+Tokens can be retained alongside their source snapshot. Slicing them
+requires the same source text that supplied their offsets.

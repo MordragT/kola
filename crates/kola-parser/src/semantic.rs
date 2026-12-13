@@ -3,29 +3,217 @@
 use std::fmt;
 
 use derive_more::Display;
-use kola_lexer::token::{CloseT, Ctrl, CtrlT, Delim, Kw, KwT, LiteralT, Op, OpT, OpenT};
+use kola_lexer::{
+    token::Lexeme,
+    vocabulary::{Punct, Word},
+};
 use kola_span::Located;
 use serde::{Deserialize, Serialize};
 
-macro_rules! semantic_conversion {
-    ($kind:ident, $token:ident) => {
-        const impl From<$kind> for SemanticToken {
-            fn from(value: $kind) -> Self {
-                Self::$kind(value)
-            }
-        }
-
-        const impl<'t> From<$token<'t>> for SemanticToken {
-            fn from(value: $token<'t>) -> Self {
-                Self::$kind(value.into())
-            }
-        }
-    };
+/// A grammatical operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Op {
+    Assign,
+    Add,
+    AddAssign,
+    Sub,
+    SubAssign,
+    Mul,
+    MulAssign,
+    Div,
+    DivAssign,
+    Rem,
+    RemAssign,
+    Less,
+    Greater,
+    LessEq,
+    GreaterEq,
+    Not,
+    And,
+    Or,
+    Eq,
+    NotEq,
+    Merge,
+    Concat,
 }
 
-semantic_conversion!(Kw, KwT);
-semantic_conversion!(Op, OpT);
-semantic_conversion!(Ctrl, CtrlT);
+impl Op {
+    pub const fn repr(self) -> Punct {
+        match self {
+            Self::Assign => Punct::Equals,
+            Self::Add => Punct::Plus,
+            Self::AddAssign => Punct::PlusEq,
+            Self::Sub => Punct::Minus,
+            Self::SubAssign => Punct::MinusEq,
+            Self::Mul => Punct::Star,
+            Self::MulAssign => Punct::StarEq,
+            Self::Div => Punct::Slash,
+            Self::DivAssign => Punct::SlashEq,
+            Self::Rem => Punct::Percent,
+            Self::RemAssign => Punct::PercentEq,
+            Self::Less => Punct::Less,
+            Self::Greater => Punct::Greater,
+            Self::LessEq => Punct::LessEq,
+            Self::GreaterEq => Punct::GreaterEq,
+            Self::Not => Punct::Bang,
+            Self::And => Punct::DoubleAmpersand,
+            Self::Or => Punct::DoublePipe,
+            Self::Eq => Punct::DoubleEquals,
+            Self::NotEq => Punct::BangEq,
+            Self::Merge => Punct::Ampersand,
+            Self::Concat => Punct::DoublePlus,
+        }
+    }
+
+    pub const fn lexeme(self) -> Lexeme<'static> {
+        self.repr().lexeme()
+    }
+}
+
+impl fmt::Display for Op {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.lexeme().fmt(f)
+    }
+}
+
+/// A grammatical keyword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Kw {
+    None,
+    Module,
+    Import,
+    Effect,
+    Type,
+    Forall,
+    Fn,
+    Do,
+    Let,
+    In,
+    If,
+    Then,
+    Else,
+    Case,
+    Handle,
+    With,
+    Over,
+    Using,
+    Private,
+}
+
+impl Kw {
+    pub const fn repr(self) -> Word {
+        match self {
+            Self::None => Word::None,
+            Self::Module => Word::Module,
+            Self::Import => Word::Import,
+            Self::Effect => Word::Effect,
+            Self::Type => Word::Type,
+            Self::Forall => Word::Forall,
+            Self::Fn => Word::Fn,
+            Self::Do => Word::Do,
+            Self::Let => Word::Let,
+            Self::In => Word::In,
+            Self::If => Word::If,
+            Self::Then => Word::Then,
+            Self::Else => Word::Else,
+            Self::Case => Word::Case,
+            Self::Handle => Word::Handle,
+            Self::With => Word::With,
+            Self::Over => Word::Over,
+            Self::Using => Word::Using,
+            Self::Private => Word::Private,
+        }
+    }
+
+    pub const fn lexeme(self) -> Lexeme<'static> {
+        self.repr().lexeme()
+    }
+}
+
+impl fmt::Display for Kw {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.lexeme().fmt(f)
+    }
+}
+
+/// A grammatical control token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Ctrl {
+    Dot,
+    TripleDot,
+    Colon,
+    DoubleColon,
+    Comma,
+    Tick,
+    At,
+    Tilde,
+    Pipe,
+    PipeForward,
+    PipeBackward,
+    Backslash,
+    Underscore,
+    Arrow,
+    DoubleArrow,
+}
+
+impl Ctrl {
+    pub const fn lexeme(self) -> Lexeme<'static> {
+        match self {
+            Self::Dot => Punct::Dot.lexeme(),
+            Self::TripleDot => Punct::TripleDot.lexeme(),
+            Self::Colon => Punct::Colon.lexeme(),
+            Self::DoubleColon => Punct::DoubleColon.lexeme(),
+            Self::Comma => Punct::Comma.lexeme(),
+            Self::Tick => Punct::Tick.lexeme(),
+            Self::At => Punct::At.lexeme(),
+            Self::Tilde => Punct::Tilde.lexeme(),
+            Self::Pipe => Punct::Pipe.lexeme(),
+            Self::PipeForward => Punct::PipeGreater.lexeme(),
+            Self::PipeBackward => Punct::LessPipe.lexeme(),
+            Self::Backslash => Punct::Backslash.lexeme(),
+            Self::Underscore => Word::Underscore.lexeme(),
+            Self::Arrow => Punct::Arrow.lexeme(),
+            Self::DoubleArrow => Punct::DoubleArrow.lexeme(),
+        }
+    }
+}
+
+impl fmt::Display for Ctrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.lexeme().fmt(f)
+    }
+}
+
+/// A grammatical pair of opening and closing delimiters.
+#[derive(
+    Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum Delim {
+    Paren,
+    Bracket,
+    Brace,
+    Angle,
+}
+
+impl Delim {
+    pub const fn open(self) -> Punct {
+        match self {
+            Self::Paren => Punct::LeftParen,
+            Self::Bracket => Punct::LeftBracket,
+            Self::Brace => Punct::LeftBrace,
+            Self::Angle => Punct::Less,
+        }
+    }
+
+    pub const fn close(self) -> Punct {
+        match self {
+            Self::Paren => Punct::RightParen,
+            Self::Bracket => Punct::RightBracket,
+            Self::Brace => Punct::RightBrace,
+            Self::Angle => Punct::Greater,
+        }
+    }
+}
 
 /// Token classifications emitted by grammar rules, paired with source locations.
 pub type SemanticTokens = Vec<Located<SemanticToken>>;
@@ -38,17 +226,6 @@ pub enum Literal {
     Num,
     Bool,
     Str,
-}
-
-const impl<'t> From<LiteralT<'t>> for Literal {
-    fn from(value: LiteralT<'t>) -> Self {
-        match value {
-            LiteralT::Unit => Literal::Unit,
-            LiteralT::Num(_) => Literal::Num,
-            LiteralT::Str(_) => Literal::Str,
-            LiteralT::Bool(_) => Literal::Bool,
-        }
-    }
 }
 
 #[derive(
@@ -83,44 +260,6 @@ const impl From<Symbol> for SemanticToken {
     }
 }
 
-const impl<'t> From<OpenT<'t>> for SemanticToken {
-    fn from(value: OpenT<'t>) -> Self {
-        if value == OpenT::PAREN {
-            SemanticToken::Open(Delim::Paren)
-        } else if value == OpenT::BRACKET {
-            SemanticToken::Open(Delim::Bracket)
-        } else if value == OpenT::BRACE {
-            SemanticToken::Open(Delim::Brace)
-        } else if value == OpenT::ANGLE {
-            SemanticToken::Open(Delim::Angle)
-        } else {
-            unreachable!()
-        }
-    }
-}
-
-const impl<'t> From<CloseT<'t>> for SemanticToken {
-    fn from(value: CloseT<'t>) -> Self {
-        if value == CloseT::PAREN {
-            SemanticToken::Close(Delim::Paren)
-        } else if value == CloseT::BRACKET {
-            SemanticToken::Close(Delim::Bracket)
-        } else if value == CloseT::BRACE {
-            SemanticToken::Close(Delim::Brace)
-        } else if value == CloseT::ANGLE {
-            SemanticToken::Close(Delim::Angle)
-        } else {
-            unreachable!()
-        }
-    }
-}
-
-const impl<'t> From<LiteralT<'t>> for SemanticToken {
-    fn from(value: LiteralT<'t>) -> Self {
-        Self::Literal(Literal::from(value))
-    }
-}
-
 impl<'t> fmt::Display for SemanticToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -129,14 +268,8 @@ impl<'t> fmt::Display for SemanticToken {
             Self::Kw(kw) => write!(f, "{kw}"),
             Self::Op(op) => write!(f, "{op}"),
             Self::Ctrl(c) => write!(f, "{c}"),
-            Self::Open(Delim::Paren) => write!(f, "("),
-            Self::Open(Delim::Bracket) => write!(f, "["),
-            Self::Open(Delim::Brace) => write!(f, "{{"),
-            Self::Open(Delim::Angle) => write!(f, "<"),
-            Self::Close(Delim::Paren) => write!(f, ")"),
-            Self::Close(Delim::Bracket) => write!(f, "]"),
-            Self::Close(Delim::Brace) => write!(f, "}}"),
-            Self::Close(Delim::Angle) => write!(f, ">"),
+            Self::Open(delim) => write!(f, "{}", delim.open().lexeme()),
+            Self::Close(delim) => write!(f, "{}", delim.close().lexeme()),
         }
     }
 }

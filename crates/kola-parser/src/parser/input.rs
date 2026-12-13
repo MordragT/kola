@@ -5,7 +5,7 @@ use kola_interner::StrInterner;
 use kola_span::{SourceId, SourcePaths, Span};
 
 use super::{State, state::StateCheckpoint};
-use kola_lexer::token::{Token, Tokens};
+use kola_lexer::token::{Lexeme, TokenKind, Tokens};
 
 /// The cursor and parser state needed to resume before a speculative parse.
 #[derive(Debug, Clone, Copy)]
@@ -17,7 +17,8 @@ pub struct ParseCheckpoint {
 /// One file's token stream and the output accumulated by grammar rules.
 pub struct ParseInput<'t> {
     pub source_id: SourceId,
-    pub tokens: Vec<(Token<'t>, Span)>,
+    source: &'t str,
+    pub tokens: Tokens,
     pub cursor: usize,
     pub state: State<'t>,
     pub(super) paths: &'t mut SourcePaths,
@@ -36,23 +37,20 @@ impl fmt::Debug for ParseInput<'_> {
 
 impl<'t> ParseInput<'t> {
     /// Start parsing the file, skipping comment tokens.
+    /// Supply the source buffer that produced the token spans.
     pub fn new(
         source_id: SourceId,
-        tokens: Tokens<'t>,
+        source: &'t str,
+        mut tokens: Tokens,
         interner: &'t mut StrInterner,
         paths: &'t mut SourcePaths,
     ) -> Self {
-        // TODO: Once doc comments are integrated into the AST, stop filtering
-        // CommentT::Doc here and instead handle them in the parser rules so
-        // they can be attached to declarations (let, type, module, etc.).
-        let tokens: Vec<(Token<'t>, Span)> = tokens
-            .into_iter()
-            .filter(|(tok, _)| !matches!(tok, Token::Comment(_)))
-            .map(|(tok, loc)| (tok, loc.span))
-            .collect();
+        // Keep comment spans out of grammar input until doc comments can attach to declarations.
+        tokens.retain(|token| !matches!(token.kind, TokenKind::Comment | TokenKind::DocComment));
 
         Self {
             source_id,
+            source,
             tokens,
             cursor: 0,
             state: State::new(interner),
@@ -67,7 +65,7 @@ impl<'t> ParseInput<'t> {
 }
 
 impl<'t> Input for ParseInput<'t> {
-    type Token = Token<'t>;
+    type Token = Lexeme<'t>;
     type Checkpoint = ParseCheckpoint;
 
     #[inline]
@@ -77,7 +75,9 @@ impl<'t> Input for ParseInput<'t> {
 
     #[inline]
     fn peek(&self) -> Option<Self::Token> {
-        self.tokens.get(self.cursor).map(|(t, _)| t.clone())
+        self.tokens
+            .get(self.cursor)
+            .map(|token| token.lexeme(self.source))
     }
 
     #[inline]
@@ -96,7 +96,7 @@ impl<'t> Input for ParseInput<'t> {
     fn span(&self) -> Span {
         self.tokens
             .get(self.cursor)
-            .map(|(_, span)| *span)
+            .map(|token| token.span)
             .unwrap_or_else(|| Span::new(0, 0))
     }
 
@@ -107,7 +107,7 @@ impl<'t> Input for ParseInput<'t> {
         }
         self.tokens
             .get(self.cursor - 1)
-            .map(|(_, span)| *span)
+            .map(|token| token.span)
             .unwrap_or_else(|| Span::new(0, 0))
     }
 

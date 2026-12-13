@@ -6,10 +6,9 @@ edition = "2024"
 [dependencies]
 kola-print.workspace = true
 kola-span.workspace = true
+thiserror.workspace = true
 unscanny.workspace = true
-derive_more.workspace = true
-pastey.workspace = true
-serde.workspace = true
+strum = { version = "0.28.0", features = ["derive"] }
 
 [dev-dependencies]
 camino.workspace = true

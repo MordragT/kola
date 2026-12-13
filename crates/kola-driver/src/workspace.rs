@@ -52,12 +52,17 @@ impl Workspace {
         self.files.read_source(file)
     }
 
-    pub(super) fn lex<'a>(&mut self, file: SourceId, text: &'a str) -> Tokens<'a> {
+    pub(super) fn lex(&mut self, file: SourceId, text: &str) -> Tokens {
         lex_file(file, text, &mut self.report)
     }
 
-    pub(super) fn parse(&mut self, file: SourceId, tokens: Tokens<'_>) -> Option<SourceTrees> {
-        self.files.parse(file, tokens, &mut self.report)
+    pub(super) fn parse(
+        &mut self,
+        file: SourceId,
+        text: &str,
+        tokens: Tokens,
+    ) -> Option<SourceTrees> {
+        self.files.parse(file, text, tokens, &mut self.report)
     }
 
     pub(super) fn bind(&mut self, file: SourceId) -> Option<Arc<BoundFile>> {
@@ -165,12 +170,13 @@ impl SourceFiles {
     fn parse(
         &mut self,
         file: SourceId,
-        tokens: Tokens<'_>,
+        text: &str,
+        tokens: Tokens,
         report: &mut Report,
     ) -> Option<SourceTrees> {
         let checkpoint = report.checkpoint();
         let parsed = parse(
-            ParseInput::new(file, tokens, &mut self.names, &mut self.paths),
+            ParseInput::new(file, text, tokens, &mut self.names, &mut self.paths),
             report,
         );
         report.append(parsed.recovered);
@@ -199,7 +205,7 @@ impl BoundFileProvider for SourceFiles {
         if report.has_messages_since(checkpoint) {
             return None;
         }
-        let syntax = self.parse(file, tokens, report)?;
+        let syntax = self.parse(file, source.text(), tokens, report)?;
         let bound = Arc::new(Binder::bind_file(file, syntax, &self.names, report)?);
         self.bound.insert(Arc::clone(&bound));
         Some(bound)

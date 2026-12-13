@@ -25,7 +25,7 @@ async fn on_enter(server: &Server, uri: ls::Uri, version: i32, text: String) {
         let parsed = if report.is_empty() {
             let mut names = StrInterner::default();
             let mut parsed = parse(
-                ParseInput::new(file, tokens, &mut names, &mut paths),
+                ParseInput::new(file, source.text(), tokens, &mut names, &mut paths),
                 &mut report,
             );
             report.append(std::mem::take(&mut parsed.recovered));

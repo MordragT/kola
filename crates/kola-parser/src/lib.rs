@@ -7,7 +7,6 @@
 
 #![feature(const_trait_impl)]
 #![feature(const_convert)]
-#![feature(const_cmp)]
 #![feature(impl_trait_in_assoc_type)]
 
 #[cfg(feature = "fixture")]

@@ -1,29 +1,75 @@
-use derive_more::Display;
-use pastey::paste;
-use serde::{Deserialize, Serialize};
+//! Stored token spans and borrowed views of their source spellings.
+
+use std::fmt;
 
 use kola_print::prelude::*;
-use kola_span::Located;
+use kola_span::Span;
+
+/// The lexical shape of a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TokenKind {
+    Word,
+    Number,
+    String,
+    Punct,
+    Comment,
+    DocComment,
+}
+
+/// A token addressed by byte offsets within its source buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}
+
+impl Token {
+    /// Borrow the exact spelling from the source buffer that produced this token.
+    pub fn lexeme(self, source: &str) -> Lexeme<'_> {
+        Lexeme {
+            kind: self.kind,
+            text: &source[self.span.start..self.span.end],
+        }
+    }
+}
+
+/// An actual or expected token's lexical shape and spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Lexeme<'t> {
+    pub kind: TokenKind,
+    pub text: &'t str,
+}
+
+impl fmt::Display for Lexeme<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text)
+    }
+}
+
+/// The tokens of one source buffer, in source order.
+pub type Tokens = Vec<Token>;
 
 /// A formatting context for displaying lexer tokens with their locations.
-pub struct TokenPrinter(pub PrintOptions);
+pub struct TokenPrinter<'t>(pub PrintOptions, pub &'t str);
 
-impl<'a> Notate<'a, Tokens<'a>> for TokenPrinter {
-    fn notate(self, tokens: &Tokens<'a>, arena: &'a Bump) -> Notation<'a> {
+impl<'a> Notate<'a, Tokens> for TokenPrinter<'_> {
+    fn notate(self, tokens: &Tokens, arena: &'a Bump) -> Notation<'a> {
         let tokens = tokens
             .iter()
-            .map(|(token, span)| {
-                let head_str = format!("\"{token}\"");
+            .map(|token| {
+                let lexeme = token.lexeme(self.1);
+                let head_str = format!("{:?}", lexeme.text);
                 let head = head_str.display_in(arena);
 
-                let kind = match token {
-                    Token::Atom(_) => "atom".red().display_in(arena),
-                    Token::UpperSymbol(_) => "upper symbol".blue().display_in(arena),
-                    Token::LowerSymbol(_) => "lower symbol".cyan().display_in(arena),
-                    Token::Literal(_) => "literal".green().display_in(arena),
-                    Token::Comment(_) => "comment".yellow().display_in(arena),
+                let kind = match lexeme.kind {
+                    TokenKind::Word => "word".blue().display_in(arena),
+                    TokenKind::Number => "number".green().display_in(arena),
+                    TokenKind::String => "string".green().display_in(arena),
+                    TokenKind::Punct => "punctuation".red().display_in(arena),
+                    TokenKind::Comment => "comment".yellow().display_in(arena),
+                    TokenKind::DocComment => "doc comment".yellow().display_in(arena),
                 };
-                let span = span.display_in(arena);
+                let span = token.span.display_in(arena);
 
                 let rhs = [kind, ", ".display_in(arena), span]
                     .concat_in(arena)
@@ -44,219 +90,4 @@ impl<'a> Notate<'a, Tokens<'a>> for TokenPrinter {
 
         arena.concat(tokens.into_bump_slice())
     }
-}
-
-/*
-Idea:
-
-Make the SemanticToken owned (string slices to owned EcoString)
-and then create a new tree module for the SemanticParseTree
-where every node is just a collection of SemanticTokens
-then create a new semantic_token_cache in the ParserState,
-and create new combinators which operate with the newtype Token's,
-which then push to the cache.
-When a new node is inserted in to the SyntaxTree drain the cache
-and also create a node in the SemanticParseTree (TODO: some nodes might not push at all to the cache, maybe work with indices or Option)
-Therefore the NodeId's from the SyntaxTree can be reused for the
-SemanticParseTree, and for syntax highlighting, it can then
-be determined with the help of the SyntaxTree and SemanticParseTree
-how the highlighting should look like.
-To make the SemanticParseTree more powerful, the SemanticToken
-should be more complex and better differentiate for example
-between TypeNames or ModuleNames.
-Essentially all the leaf nodes of the SyntaxTree should be incorporated.
-Actually it might be possible to use newtype structs over leave nodes.
-*/
-
-/// A literal token with the value read by the lexer.
-#[derive(Debug, Display, Clone, Copy)]
-#[derive_const(PartialEq)]
-pub enum LiteralT<'t> {
-    Unit,
-    Num(f64),
-    Bool(bool),
-    Str(&'t str),
-}
-
-/// The text of a line or documentation comment.
-#[derive(Debug, Display, Clone, Copy)]
-#[derive_const(PartialEq)]
-pub enum CommentT<'t> {
-    Line(&'t str),
-    Doc(&'t str),
-}
-
-/// The lexer tokens for one source, in source order.
-pub type Tokens<'t> = Vec<Located<Token<'t>>>;
-
-/// A token read from source text, with identifiers classified by their initial case.
-#[derive(Debug, Display, Clone, Copy)]
-#[derive_const(PartialEq)]
-pub enum Token<'t> {
-    #[display("{_0}")]
-    Atom(&'static str),
-    #[display("{_0}")]
-    UpperSymbol(&'t str),
-    #[display("{_0}")]
-    LowerSymbol(&'t str),
-    #[display("{_0}")]
-    Literal(LiteralT<'t>),
-    #[display("{_0}")]
-    Comment(CommentT<'t>),
-}
-
-/// A lexer token used as an opening delimiter.
-#[derive(Clone, Copy, Debug)]
-#[derive_const(PartialEq)]
-#[non_exhaustive]
-pub struct OpenT<'t>(pub Token<'t>);
-
-impl<'t> OpenT<'t> {
-    pub const PAREN: Self = Self(Token::Atom("("));
-    pub const BRACKET: Self = Self(Token::Atom("["));
-    pub const BRACE: Self = Self(Token::Atom("{"));
-    pub const ANGLE: Self = Self(Token::Atom("<"));
-}
-
-/// A lexer token used as a closing delimiter.
-#[derive(Clone, Copy, Debug)]
-#[derive_const(PartialEq)]
-#[non_exhaustive]
-pub struct CloseT<'t>(pub Token<'t>);
-
-impl<'t> CloseT<'t> {
-    pub const PAREN: Self = Self(Token::Atom(")"));
-    pub const BRACKET: Self = Self(Token::Atom("]"));
-    pub const BRACE: Self = Self(Token::Atom("}"));
-    pub const ANGLE: Self = Self(Token::Atom(">"));
-}
-
-macro_rules! define_token_type {
-    (
-        $name:ident {
-            $(
-                $variant:ident => $atom:literal
-            ),* $(,)?
-        }
-    ) => {
-        paste!{
-            // Define the wrapper struct (OpT, KwT, CtrlT, etc.)
-            #[derive(Clone, Copy, Debug)]
-            #[derive_const(PartialEq)]
-            #[non_exhaustive]
-            pub struct [<$name T>]<'t>(pub Token<'t>);
-
-            impl<'t> [<$name T>]<'t> {
-                $(pub const [<$variant:snake:upper>]: Self = Self(Token::Atom($atom));)*
-            }
-
-            // Define the semantic enum (Op, Kw, Ctrl, etc.)
-            #[derive(Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-            pub enum $name {
-                $(
-                    #[display($atom)]
-                    $variant,
-                )*
-            }
-
-            // Implement conversion from wrapper to semantic type
-            const impl<'t> From<[<$name T>]<'t>> for $name {
-                fn from(value: [<$name T>]<'t>) -> Self {
-                    match value {
-                        $(v if v == [<$name T>]::[<$variant:snake:upper>] => $name::$variant,)*
-                        _ => unreachable!(),
-                    }
-                }
-            }
-
-        }
-    };
-}
-
-define_token_type!(Op {
-    // Numeric
-    Assign => "=",
-    Add => "+",
-    AddAssign => "+=",
-    Sub => "-",
-    SubAssign => "-=",
-    Mul => "*",
-    MulAssign => "*=",
-    Div => "/",
-    DivAssign => "/=",
-    Rem => "%",
-    RemAssign => "%=",
-    // Comparison
-    Less => "<",
-    Greater => ">",
-    LessEq => "<=",
-    GreaterEq => ">=",
-    // Logical
-    Not => "!",
-    And => "&&",
-    Or => "||",
-    // Equality
-    Eq => "==",
-    NotEq => "!=",
-    // Other
-    Merge => "&",
-    Concat => "++",
-});
-
-define_token_type!(Kw {
-    None => "None",
-    Module => "module",
-    Import => "import",
-    Effect => "effect",
-    Type => "type",
-    Forall => "forall",
-    Fn => "fn",
-    Do => "do",
-    Let => "let",
-    In => "in",
-    If => "if",
-    Then => "then",
-    Else => "else",
-    Case => "case",
-    Handle => "handle",
-    With => "with",
-    Over => "over",
-    Using => "using",
-    Private => "private",
-});
-
-define_token_type!(Ctrl {
-    Dot => ".",
-    TripleDot => "...",
-    Colon => ":",
-    DoubleColon => "::",
-    Comma => ",",
-    Tick => "'",
-    At => "@",
-    Tilde => "~",
-    Pipe => "|",
-    PipeForward => "|>",
-    PipeBackward => "<|",
-    Backslash => "\\",
-    Underscore => "_",
-    Arrow => "->",
-    DoubleArrow => "=>",
-});
-
-#[derive(
-    Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-pub enum Delim {
-    Paren,
-    Bracket,
-    Brace,
-    Angle,
-}
-
-#[derive(
-    Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-pub enum DelimSide {
-    Open,
-    Close,
 }

@@ -1,7 +1,6 @@
 use kola_combinators::input::Input;
 use kola_combinators::parser::{Failure, Parser};
 use kola_combinators::primitive::{Lazy, OpaqueFn, choice, group, lazy};
-use kola_combinators::select;
 use kola_combinators::{
     combinator::{Combinator, IterCombinator},
     skip::{skip_delimiters, skip_until},
@@ -12,8 +11,11 @@ use kola_tree::{node::ValueName, prelude::*};
 use super::ParseInput;
 use super::ext::{KolaCombinator, Slice};
 use super::state::State;
-use crate::semantic::{SemanticToken, Symbol};
-use kola_lexer::token::{CloseT, CtrlT, Delim, KwT, LiteralT, OpT, OpenT, Token};
+use crate::semantic::{Ctrl, Delim, Kw, Literal, Op, SemanticToken, Symbol};
+use kola_lexer::{
+    token::{Lexeme, TokenKind},
+    vocabulary::{Punct, Word},
+};
 
 use super::primitives::*;
 
@@ -53,27 +55,16 @@ pub const fn tag_name_parser<'t>() -> impl const KolaCombinator<'t, Id<node::Val
 // Nested delimiters (error recovery)
 // ---------------------------------------------------------------------------
 
-const DELIMITERS: [(OpenT<'static>, CloseT<'static>); 4] = [
-    (OpenT::PAREN, CloseT::PAREN),
-    (OpenT::BRACKET, CloseT::BRACKET),
-    (OpenT::BRACE, CloseT::BRACE),
-    (OpenT::ANGLE, CloseT::ANGLE),
+const DELIM_PAIRS: [(Lexeme<'static>, Lexeme<'static>); 4] = [
+    delimiter_pair(Delim::Paren),
+    delimiter_pair(Delim::Bracket),
+    delimiter_pair(Delim::Brace),
+    delimiter_pair(Delim::Angle),
 ];
 
-const DELIM_PAIRS: [(Token, Token); 4] = {
-    let [
-        (paren, paren_end),
-        (bracket, bracket_end),
-        (brace, brace_end),
-        (angle, angle_end),
-    ] = DELIMITERS;
-    [
-        (paren.0, paren_end.0),
-        (bracket.0, bracket_end.0),
-        (brace.0, brace_end.0),
-        (angle.0, angle_end.0),
-    ]
-};
+const fn delimiter_pair(delim: Delim) -> (Lexeme<'static>, Lexeme<'static>) {
+    (delim.open().lexeme(), delim.close().lexeme())
+}
 
 pub const fn nested_parser<'t, T, U>(
     parser: impl Parser<ParseInput<'t>, Id<T>> + Copy,
@@ -93,10 +84,7 @@ where
     };
 
     parser
-        .delimited_by(
-            open_delim(DELIMITERS[index].0),
-            close_delim(DELIMITERS[index].1),
-        )
+        .delimited_by(open_delim(delim), close_delim(delim))
         .catch(
             skip_delimiters(index, DELIM_PAIRS),
             move |loc, report, input| {
@@ -154,9 +142,9 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleExpr>> for ModuleExprCombinator {
     const COMBINATOR: Self::Combinator = {
         let module_tree = OpaqueFn::new(parse_module_tree);
 
-        let module_import = kw(KwT::IMPORT)
+        let module_import = kw(Kw::Import)
             .ignore_then(Combinator::<ParseInput<'t>, &str>::throw(
-                select!(Token::LowerSymbol(name) => name),
+                lower_word(),
                 "Expected lowercase module name after 'import'",
             ))
             .map_with(|name, loc, input: &mut ParseInput<'t>| {
@@ -178,9 +166,9 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleExpr>> for ModuleExprCombinator {
         ));
 
         let op = choice((
-            kw(KwT::WITH).to(node::ModuleOp::With),
-            kw(KwT::OVER).to(node::ModuleOp::Over),
-            kw(KwT::USING).to(node::ModuleOp::Using),
+            kw(Kw::With).to(node::ModuleOp::With),
+            kw(Kw::Over).to(node::ModuleOp::Over),
+            kw(Kw::Using).to(node::ModuleOp::Using),
         ));
 
         // Uniform left-associative: `a with b over c` parses as `(a with b) over c`.
@@ -204,10 +192,10 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleBody>> for ModuleCombinator {
         let value_bind = group((
             vis_parser(),
             value_name_parser(),
-            ctrl(CtrlT::COLON)
+            ctrl(Ctrl::Colon)
                 .ignore_then(type_scheme_parser().throw("Expected type annotation after ':'"))
                 .or_not(),
-            op(OpT::ASSIGN)
+            op(Op::Assign)
                 .ignore_then(expr_parser().throw("Expected expression after '='"))
                 .or_not(),
         ))
@@ -243,9 +231,9 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleBody>> for ModuleCombinator {
 
         let module_bind = group((
             vis_parser(),
-            kw(KwT::MODULE)
+            kw(Kw::Module)
                 .ignore_then(module_name_parser().throw("Expected module name after 'module'")),
-            op(OpT::ASSIGN)
+            op(Op::Assign)
                 .throw("Expected '=' after module name")
                 .ignore_then(module_expr_parser().throw("Expected module expression after '='")),
         ))
@@ -254,10 +242,10 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleBody>> for ModuleCombinator {
 
         let bind = choice((module_bind, type_bind, value_bind));
 
-        bind.separated_by(ctrl(CtrlT::COMMA))
+        bind.separated_by(ctrl(Ctrl::Comma))
             .allow_trailing()
             .catch(
-                skip_until(|t| *t == CtrlT::COMMA.0),
+                skip_until(|t| *t == Ctrl::Comma.lexeme()),
                 |loc, report, input| {
                     let state: &mut State = input.state();
                     state.recovered.append(report);
@@ -266,7 +254,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::ModuleBody>> for ModuleCombinator {
             )
             .collect::<Slice<_>>()
             .map_to_node(node::ModuleBody)
-            .delimited_by(open_delim(OpenT::BRACE), close_delim(CloseT::BRACE))
+            .delimited_by(open_delim(Delim::Brace), close_delim(Delim::Brace))
     };
 }
 
@@ -308,7 +296,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Pat>> for PatCombinator {
         let pat = pat_parser();
 
         let bind = value_name_parser().map_to_node(node::BindPat).to_pat();
-        let wildcard = ctrl(CtrlT::UNDERSCORE).to(node::AnyPat).to_node().to_pat();
+        let wildcard = ctrl(Ctrl::Underscore).to(node::AnyPat).to_node().to_pat();
         let literal = literal_parser()
             .map_to_node(node::LiteralPat::from)
             .to_pat();
@@ -321,7 +309,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Pat>> for PatCombinator {
 
         let list = nested_parser(
             list_element
-                .separated_by(ctrl(CtrlT::COMMA))
+                .separated_by(ctrl(Ctrl::Comma))
                 .allow_trailing()
                 .collect::<Slice<_>>()
                 .throw("Expected pattern or spread in list pattern")
@@ -349,16 +337,16 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Pat>> for PatCombinator {
 
         // Record field pattern
         let field = value_name_parser()
-            .then(ctrl(CtrlT::COLON).ignore_then(pat).or_not())
+            .then(ctrl(Ctrl::Colon).ignore_then(pat).or_not())
             .map_to_node(|(field, pat)| node::RecordFieldPat { field, pat });
 
         let record = nested_parser(
             field
-                .separated_by(ctrl(CtrlT::COMMA))
+                .separated_by(ctrl(Ctrl::Comma))
                 .allow_trailing()
                 .collect::<Slice<_>>()
                 .throw("Expected field pattern in record pattern")
-                .then(ctrl(CtrlT::TRIPLE_DOT).or_not())
+                .then(ctrl(Ctrl::TripleDot).or_not())
                 .map_to_node(|(fields, spread)| node::RecordPat {
                     fields,
                     polymorph: spread.is_some(),
@@ -369,7 +357,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Pat>> for PatCombinator {
         );
 
         // Variant case pattern
-        let none_case = kw(KwT::NONE)
+        let none_case = kw(Kw::None)
             .map_with(|_, _loc, input: &mut ParseInput<'t>| {
                 let span = input.prev_loc();
                 let tree: &mut State = input.state();
@@ -383,7 +371,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Pat>> for PatCombinator {
 
         let case = tag_name_parser()
             .then(
-                ctrl(CtrlT::COLON)
+                ctrl(Ctrl::Colon)
                     .ignore_then(pat.throw("Expected pattern after tag"))
                     .or_not(),
             )
@@ -392,7 +380,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Pat>> for PatCombinator {
         let variant = nested_parser(
             none_case
                 .or(case)
-                .separated_by(ctrl(CtrlT::COMMA))
+                .separated_by(ctrl(Ctrl::Comma))
                 .allow_trailing()
                 .collect::<Slice<_>>()
                 .throw("Expected variant case pattern")
@@ -431,42 +419,42 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprAtomCombinator {
         }
 
         let extend = group((
-            op(OpT::ADD).ignore_then(field_path_parser()),
-            ctrl(CtrlT::COLON).ignore_then(type_parser()).or_not(),
-            op(OpT::ASSIGN).ignore_then(expr),
+            op(Op::Add).ignore_then(field_path_parser()),
+            ctrl(Ctrl::Colon).ignore_then(type_parser()).or_not(),
+            op(Op::Assign).ignore_then(expr),
         ))
         .map(|(select, type_, value)| RecordOp::Extend(select, type_, value));
 
-        let restrict = op(OpT::SUB)
+        let restrict = op(Op::Sub)
             .ignore_then(field_path_parser())
-            .then(ctrl(CtrlT::COLON).ignore_then(type_parser()).or_not())
+            .then(ctrl(Ctrl::Colon).ignore_then(type_parser()).or_not())
             .map(|(select, type_)| RecordOp::Restrict(select, type_));
 
         let update_op = choice((
-            op(OpT::ASSIGN).to(node::RecordUpdateOp::Assign),
-            op(OpT::ADD_ASSIGN).to(node::RecordUpdateOp::AddAssign),
-            op(OpT::SUB_ASSIGN).to(node::RecordUpdateOp::SubAssign),
-            op(OpT::MUL_ASSIGN).to(node::RecordUpdateOp::MulAssign),
-            op(OpT::DIV_ASSIGN).to(node::RecordUpdateOp::DivAssign),
-            op(OpT::REM_ASSIGN).to(node::RecordUpdateOp::RemAssign),
+            op(Op::Assign).to(node::RecordUpdateOp::Assign),
+            op(Op::AddAssign).to(node::RecordUpdateOp::AddAssign),
+            op(Op::SubAssign).to(node::RecordUpdateOp::SubAssign),
+            op(Op::MulAssign).to(node::RecordUpdateOp::MulAssign),
+            op(Op::DivAssign).to(node::RecordUpdateOp::DivAssign),
+            op(Op::RemAssign).to(node::RecordUpdateOp::RemAssign),
         ))
         .to_node();
 
         let update = group((
             field_path_parser(),
-            ctrl(CtrlT::COLON).ignore_then(type_parser()).or_not(),
+            ctrl(Ctrl::Colon).ignore_then(type_parser()).or_not(),
             update_op,
             expr,
         ))
         .map(|(field, type_, op, value)| RecordOp::Update(field, type_, op, value));
 
-        let inner_op = ctrl(CtrlT::PIPE)
+        let inner_op = ctrl(Ctrl::Pipe)
             .ignore_then(choice((extend, restrict, update)))
             .repeated()
             .at_least(1);
 
         let record_op = qualified_parser()
-            .then(ctrl(CtrlT::COLON).ignore_then(type_parser()).or_not())
+            .then(ctrl(Ctrl::Colon).ignore_then(type_parser()).or_not())
             .foldl_with(
                 inner_op,
                 |(source, source_type), op, span, input: &mut ParseInput<'t>| {
@@ -513,7 +501,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprAtomCombinator {
             )
             .map(|(expr, _)| expr);
 
-        let none = kw(KwT::NONE)
+        let none = kw(Kw::None)
             .map_with(|_, _loc, input: &mut ParseInput<'t>| {
                 let span = input.prev_loc();
                 let tree: &mut State = input.state();
@@ -531,15 +519,15 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprAtomCombinator {
         let tag = tag_name_parser().map_to_node(node::TagExpr).to_expr();
 
         let module_path = module_name_parser()
-            .then_ignore(ctrl(CtrlT::DOUBLE_COLON).rewind())
-            .then_ignore(ctrl(CtrlT::DOUBLE_COLON))
+            .then_ignore(ctrl(Ctrl::DoubleColon).rewind())
+            .then_ignore(ctrl(Ctrl::DoubleColon))
             .repeated()
             .at_least(1)
             .collect::<Slice<_>>()
             .map_to_node(node::ModulePath)
             .or_not();
 
-        let type_wit = ctrl(CtrlT::AT)
+        let type_wit = ctrl(Ctrl::At)
             .ignore_then(
                 module_path
                     .then(type_name_parser())
@@ -548,7 +536,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprAtomCombinator {
             .map(|(path, ty)| node::QualifiedType { path, ty })
             .to_node()
             .map_to_node(node::TypeWitnessExpr::Qualified)
-            .or(ctrl(CtrlT::TICK)
+            .or(ctrl(Ctrl::Tick)
                 .ignore_then(value_name_parser())
                 .map_to_node(node::TypeWitnessExpr::Label))
             .to_expr();
@@ -556,7 +544,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprAtomCombinator {
         let literal = literal_parser().to_node().to_expr();
 
         let list = nested_parser(
-            expr.separated_by(ctrl(CtrlT::COMMA))
+            expr.separated_by(ctrl(Ctrl::Comma))
                 .allow_trailing()
                 .collect::<Slice<_>>()
                 .throw("Expected expression in list literal")
@@ -568,14 +556,14 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprAtomCombinator {
 
         let field = group((
             value_name_parser(),
-            ctrl(CtrlT::COLON).ignore_then(type_parser()).or_not(),
-            op(OpT::ASSIGN).ignore_then(expr),
+            ctrl(Ctrl::Colon).ignore_then(type_parser()).or_not(),
+            op(Op::Assign).ignore_then(expr),
         ))
         .map(|(label, ty, value)| node::RecordField { label, ty, value })
         .to_node();
 
         let instantiate = field
-            .separated_by(ctrl(CtrlT::COMMA))
+            .separated_by(ctrl(Ctrl::Comma))
             .allow_trailing()
             .collect::<Slice<_>>()
             .map_to_node(node::RecordExpr)
@@ -590,13 +578,13 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprAtomCombinator {
         );
 
         let let_ = group((
-            kw(KwT::LET)
+            kw(Kw::Let)
                 .ignore_then(value_name_parser().throw("Expected variable name after 'let'")),
-            ctrl(CtrlT::COLON)
+            ctrl(Ctrl::Colon)
                 .ignore_then(type_parser().throw("Expected type after ':'"))
                 .or_not(),
-            op(OpT::ASSIGN).ignore_then(expr.throw("Expected expression after '='")),
-            kw(KwT::IN).ignore_then(expr.throw("Expected expression after 'in'")),
+            op(Op::Assign).ignore_then(expr.throw("Expected expression after '='")),
+            kw(Kw::In).ignore_then(expr.throw("Expected expression after 'in'")),
         ))
         .map_to_node(|(name, value_type, value, body)| node::LetExpr {
             name,
@@ -607,9 +595,9 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprAtomCombinator {
         .to_expr();
 
         let if_ = group((
-            kw(KwT::IF).ignore_then(expr.throw("Expected condition after 'if'")),
-            kw(KwT::THEN).ignore_then(expr.throw("Expected expression after 'then'")),
-            kw(KwT::ELSE).ignore_then(expr.throw("Expected expression after 'else'")),
+            kw(Kw::If).ignore_then(expr.throw("Expected condition after 'if'")),
+            kw(Kw::Then).ignore_then(expr.throw("Expected expression after 'then'")),
+            kw(Kw::Else).ignore_then(expr.throw("Expected expression after 'else'")),
         ))
         .map_to_node(|(pred, then, or_else)| node::IfExpr {
             pred,
@@ -619,23 +607,23 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprAtomCombinator {
         .to_expr();
 
         let branch = pat_parser()
-            .then(ctrl(CtrlT::DOUBLE_ARROW).ignore_then(expr))
+            .then(ctrl(Ctrl::DoubleArrow).ignore_then(expr))
             .map(|(pat, body)| node::CaseBranch { pat, body })
             .to_node();
 
-        let branches = ctrl(CtrlT::PIPE)
+        let branches = ctrl(Ctrl::Pipe)
             .ignore_then(branch)
             .repeated()
             .at_least(1)
             .collect::<Slice<_>>();
 
-        let case = kw(KwT::CASE)
+        let case = kw(Kw::Case)
             .ignore_then(qualified_parser().throw("Expected qualified name after 'case'"))
             .then(branches.throw("Expected case branches after 'case'"))
             .map_to_node(|(source, branches)| node::CaseExpr { source, branches })
             .to_expr();
 
-        let do_expr = kw(KwT::DO)
+        let do_expr = kw(Kw::Do)
             .ignore_then(value_name_parser().throw("Expected operation name after 'do'"))
             .then(expr.throw("Expected argument expression after operation name"))
             .map_to_node(|(op, arg)| node::DoExpr { op, arg })
@@ -663,17 +651,17 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprAtomCombinator {
         let clause = group((
             value_name_parser(),
             value_name_parser(),
-            ctrl(CtrlT::DOUBLE_ARROW).ignore_then(expr),
+            ctrl(Ctrl::DoubleArrow).ignore_then(expr),
         ))
         .map_to_node(|(op, param, body)| node::HandlerClause { op, param, body });
 
-        let clauses = ctrl(CtrlT::PIPE)
+        let clauses = ctrl(Ctrl::Pipe)
             .ignore_then(clause)
             .repeated()
             .at_least(1)
             .collect::<Slice<_>>();
 
-        let handle = kw(KwT::HANDLE)
+        let handle = kw(Kw::Handle)
             .ignore_then(
                 do_expr
                     .or(handle_call_expr)
@@ -684,12 +672,11 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprAtomCombinator {
             .to_expr();
 
         let func = group((
-            kw(KwT::FN)
-                .ignore_then(value_name_parser().throw("Expected parameter name after 'fn'")),
-            ctrl(CtrlT::COLON)
+            kw(Kw::Fn).ignore_then(value_name_parser().throw("Expected parameter name after 'fn'")),
+            ctrl(Ctrl::Colon)
                 .ignore_then(type_parser().throw("Expected parameter type after ':'"))
                 .or_not(),
-            ctrl(CtrlT::DOUBLE_ARROW).ignore_then(expr.throw("Expected function body after '=>'")),
+            ctrl(Ctrl::DoubleArrow).ignore_then(expr.throw("Expected function body after '=>'")),
         ))
         .map_to_node(|(param, param_type, body)| node::LambdaExpr {
             param,
@@ -757,7 +744,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprCombinator {
             // Pipe forward (|>) - left associative, lower precedence
             // Level 10
             .infix(
-                ctrl(CtrlT::PIPE_FORWARD),
+                ctrl(Ctrl::PipeForward),
                 10,
                 11,
                 |lhs, _op, rhs, loc: kola_span::Loc, input: &mut ParseInput<'t>| {
@@ -774,7 +761,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprCombinator {
             // Pipe backward (<|) - right associative, higher precedence
             // Level 20
             .infix(
-                ctrl(CtrlT::PIPE_BACKWARD),
+                ctrl(Ctrl::PipeBackward),
                 20,
                 20,
                 |func, _op, arg, loc: kola_span::Loc, input: &mut ParseInput<'t>| {
@@ -786,8 +773,8 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprCombinator {
             // Level 30
             .infix(
                 choice((
-                    op(OpT::AND).to(node::BinaryOp::And),
-                    op(OpT::OR).to(node::BinaryOp::Or),
+                    op(Op::And).to(node::BinaryOp::And),
+                    op(Op::Or).to(node::BinaryOp::Or),
                 ))
                 .to_node(),
                 30,
@@ -801,12 +788,12 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprCombinator {
             // Level 40
             .infix(
                 choice((
-                    op(OpT::LESS).to(node::BinaryOp::Less),
-                    op(OpT::LESS_EQ).to(node::BinaryOp::LessEq),
-                    op(OpT::GREATER).to(node::BinaryOp::Greater),
-                    op(OpT::GREATER_EQ).to(node::BinaryOp::GreaterEq),
-                    op(OpT::EQ).to(node::BinaryOp::Eq),
-                    op(OpT::NOT_EQ).to(node::BinaryOp::NotEq),
+                    op(Op::Less).to(node::BinaryOp::Less),
+                    op(Op::LessEq).to(node::BinaryOp::LessEq),
+                    op(Op::Greater).to(node::BinaryOp::Greater),
+                    op(Op::GreaterEq).to(node::BinaryOp::GreaterEq),
+                    op(Op::Eq).to(node::BinaryOp::Eq),
+                    op(Op::NotEq).to(node::BinaryOp::NotEq),
                 ))
                 .to_node(),
                 40,
@@ -819,7 +806,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprCombinator {
             // Merge - left associative
             // Level 50
             .infix(
-                op(OpT::MERGE),
+                op(Op::Merge),
                 50,
                 51,
                 |lhs, _op, rhs, loc: kola_span::Loc, input: &mut ParseInput<'t>| {
@@ -830,7 +817,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprCombinator {
             // Concat - left associative
             // Level 60
             .infix(
-                op(OpT::CONCAT).to(node::BinaryOp::Concat).to_node(),
+                op(Op::Concat).to(node::BinaryOp::Concat).to_node(),
                 60,
                 61,
                 |lhs, op, rhs, loc: kola_span::Loc, input: &mut ParseInput<'t>| {
@@ -842,8 +829,8 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprCombinator {
             // Level 70
             .infix(
                 choice((
-                    op(OpT::ADD).to(node::BinaryOp::Add),
-                    op(OpT::SUB).to(node::BinaryOp::Sub),
+                    op(Op::Add).to(node::BinaryOp::Add),
+                    op(Op::Sub).to(node::BinaryOp::Sub),
                 ))
                 .to_node(),
                 70,
@@ -857,9 +844,9 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprCombinator {
             // Level 80
             .infix(
                 choice((
-                    op(OpT::MUL).to(node::BinaryOp::Mul),
-                    op(OpT::DIV).to(node::BinaryOp::Div),
-                    op(OpT::REM).to(node::BinaryOp::Rem),
+                    op(Op::Mul).to(node::BinaryOp::Mul),
+                    op(Op::Div).to(node::BinaryOp::Div),
+                    op(Op::Rem).to(node::BinaryOp::Rem),
                 ))
                 .to_node(),
                 80,
@@ -873,8 +860,8 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::Expr>> for ExprCombinator {
             // Level 90
             .prefix(
                 choice((
-                    op(OpT::SUB).to(node::UnaryOp::Neg),
-                    op(OpT::NOT).to(node::UnaryOp::Not),
+                    op(Op::Sub).to(node::UnaryOp::Neg),
+                    op(Op::Not).to(node::UnaryOp::Not),
                 ))
                 .to_node(),
                 90,
@@ -924,8 +911,8 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::TypeExpr>> for TypeCombinator {
         let ty = type_parser();
 
         let module_path = module_name_parser()
-            .then_ignore(ctrl(CtrlT::DOUBLE_COLON).rewind())
-            .then_ignore(ctrl(CtrlT::DOUBLE_COLON))
+            .then_ignore(ctrl(Ctrl::DoubleColon).rewind())
+            .then_ignore(ctrl(Ctrl::DoubleColon))
             .repeated()
             .at_least(1)
             .collect::<Slice<_>>()
@@ -941,18 +928,18 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::TypeExpr>> for TypeCombinator {
 
         let label = value_name_parser()
             .map_to_node(node::LabelOrVar::Label)
-            .or(ctrl(CtrlT::AT)
+            .or(ctrl(Ctrl::At)
                 .ignore_then(symbol(Symbol::TypeVar))
                 .map_to_node(node::TypeVar)
                 .map_to_node(node::LabelOrVar::Var));
 
         let field = label
-            .then(ctrl(CtrlT::COLON).ignore_then(ty))
+            .then(ctrl(Ctrl::Colon).ignore_then(ty))
             .map_to_node(|(label_or_var, ty)| node::RecordFieldType { label_or_var, ty });
 
         let record = nested_parser(
             field
-                .separated_by(ctrl(CtrlT::COMMA))
+                .separated_by(ctrl(Ctrl::Comma))
                 .allow_trailing()
                 .collect::<Slice<_>>()
                 .throw("Expected field in record type")
@@ -963,7 +950,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::TypeExpr>> for TypeCombinator {
             node::TypeError,
         );
 
-        let none_tag = kw(KwT::NONE)
+        let none_tag = kw(Kw::None)
             .map_with(|_, _loc, input: &mut ParseInput<'t>| {
                 let span = input.prev_loc();
                 let tree: &mut State = input.state();
@@ -980,7 +967,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::TypeExpr>> for TypeCombinator {
 
         let tag = tag_name_parser()
             .then(
-                ctrl(CtrlT::COLON)
+                ctrl(Ctrl::Colon)
                     .ignore_then(ty.throw("Expected type annotation after ':'"))
                     .or_not(),
             )
@@ -989,7 +976,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::TypeExpr>> for TypeCombinator {
         let variant = nested_parser(
             none_tag
                 .or(tag)
-                .separated_by(ctrl(CtrlT::COMMA))
+                .separated_by(ctrl(Ctrl::Comma))
                 .allow_trailing()
                 .collect::<Slice<_>>()
                 .throw("Expected tag in variant type")
@@ -1019,22 +1006,22 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::TypeExpr>> for TypeCombinator {
         );
 
         let effect_op = value_name_parser()
-            .then(ctrl(CtrlT::COLON).ignore_then(ty.throw("Expected type annotation after ':'")))
+            .then(ctrl(Ctrl::Colon).ignore_then(ty.throw("Expected type annotation after ':'")))
             .map_to_node(|(name, ty)| node::EffectOpType { name, ty });
 
         let effect = effect_op
-            .separated_by(ctrl(CtrlT::COMMA))
+            .separated_by(ctrl(Ctrl::Comma))
             .allow_trailing()
             .collect::<Slice<_>>()
-            .delimited_by(open_delim(OpenT::BRACE), close_delim(CloseT::BRACE))
+            .delimited_by(open_delim(Delim::Brace), close_delim(Delim::Brace))
             .map_to_node(node::EffectType);
 
         let computation = ty
-            .then(ctrl(CtrlT::TILDE).ignore_then(effect).or_not())
+            .then(ctrl(Ctrl::Tilde).ignore_then(effect).or_not())
             .map_to_node(|(ty, effect)| node::CompType { ty, effect });
 
         let func = appl.foldl_with(
-            ctrl(CtrlT::ARROW).ignore_then(computation).repeated(),
+            ctrl(Ctrl::Arrow).ignore_then(computation).repeated(),
             |input_ty, output, span, input: &mut ParseInput<'t>| {
                 let tree: &mut State = input.state();
 
@@ -1060,7 +1047,7 @@ impl<'t> Lazy<ParseInput<'t>, Id<node::TypeExpr>> for TypeCombinator {
 // ---------------------------------------------------------------------------
 
 const fn vis_parser<'t>() -> impl const KolaCombinator<'t, Id<node::Vis>> {
-    kw(KwT::PRIVATE)
+    kw(Kw::Private)
         .to(node::Vis::Private)
         .or_not()
         .map_to_node(|vis| vis.unwrap_or(node::Vis::Public))
@@ -1068,7 +1055,7 @@ const fn vis_parser<'t>() -> impl const KolaCombinator<'t, Id<node::Vis>> {
 
 const fn module_path_parser<'t>() -> impl const KolaCombinator<'t, Id<node::ModulePath>> {
     module_name_parser()
-        .separated_by(ctrl(CtrlT::DOUBLE_COLON))
+        .separated_by(ctrl(Ctrl::DoubleColon))
         .at_least(1)
         .collect::<Slice<_>>()
         .map_to_node(node::ModulePath)
@@ -1076,7 +1063,7 @@ const fn module_path_parser<'t>() -> impl const KolaCombinator<'t, Id<node::Modu
 
 const fn field_path_parser<'t>() -> impl const KolaCombinator<'t, Id<node::FieldPath>> {
     value_name_parser()
-        .separated_by(ctrl(CtrlT::DOT))
+        .separated_by(ctrl(Ctrl::Dot))
         .collect::<Slice<_>>()
         .map_to_node(node::FieldPath)
 }
@@ -1084,15 +1071,15 @@ const fn field_path_parser<'t>() -> impl const KolaCombinator<'t, Id<node::Field
 /// Parser for qualified expressions: `module::record.field`
 const fn qualified_parser<'t>() -> impl const KolaCombinator<'t, Id<node::Expr>> {
     let module_path = module_name_parser()
-        .then_ignore(ctrl(CtrlT::DOUBLE_COLON).rewind())
-        .then_ignore(ctrl(CtrlT::DOUBLE_COLON))
+        .then_ignore(ctrl(Ctrl::DoubleColon).rewind())
+        .then_ignore(ctrl(Ctrl::DoubleColon))
         .repeated()
         .at_least(1)
         .collect::<Slice<_>>()
         .map_to_node(node::ModulePath)
         .or_not();
 
-    let field_path = ctrl(CtrlT::DOT)
+    let field_path = ctrl(Ctrl::Dot)
         .ignore_then(value_name_parser())
         .repeated()
         .at_least(1)
@@ -1111,35 +1098,69 @@ const fn qualified_parser<'t>() -> impl const KolaCombinator<'t, Id<node::Expr>>
 }
 
 const fn spread_parser<'t>() -> impl const KolaCombinator<'t, Option<Id<node::ValueName>>> {
-    ctrl(CtrlT::TRIPLE_DOT).ignore_then(value_name_parser().or_not())
+    ctrl(Ctrl::TripleDot).ignore_then(value_name_parser().or_not())
 }
 
 const fn row_var_parser<'t>() -> impl const KolaCombinator<'t, Option<Id<node::TypeName>>> {
-    ctrl(CtrlT::PIPE).ignore_then(type_name_parser()).or_not()
+    ctrl(Ctrl::Pipe).ignore_then(type_name_parser()).or_not()
 }
 
-/// Parser for literal expressions in the language.
-///
-/// Grammar:
-/// ```bnf
-/// literal_expr ::= num
-///                | bool
-///                | char
-///                | str
-/// ```
+/// Parse a literal shared by expressions and patterns.
 pub const fn literal_parser<'t>() -> impl const KolaCombinator<'t, node::LiteralExpr> {
-    literal().map_with(|l, _loc, input: &mut ParseInput<'t>| {
-        let state: &mut State = input.state();
-        match l {
-            LiteralT::Unit => node::LiteralExpr::Unit,
-            LiteralT::Num(n) => node::LiteralExpr::Num(n),
-            LiteralT::Bool(b) => node::LiteralExpr::Bool(b),
-            LiteralT::Str(s) => {
-                let s = unescaper::unescape(s).unwrap(); // TODO maybe handle this ?
-                node::LiteralExpr::Str(state.intern(s))
-            }
+    OpaqueFn::new(parse_literal)
+}
+
+fn parse_literal(
+    input: &mut ParseInput<'_>,
+    report: &mut Report,
+) -> Result<node::LiteralExpr, Failure> {
+    const UNIT: Lexeme<'static> = Punct::EmptyParens.lexeme();
+    const TRUE: Lexeme<'static> = Word::True.lexeme();
+    const FALSE: Lexeme<'static> = Word::False.lexeme();
+
+    let loc = input.loc();
+    let (kind, literal) = match input.peek() {
+        Some(UNIT) => (Literal::Unit, node::LiteralExpr::Unit),
+        Some(TRUE) => (Literal::Bool, node::LiteralExpr::Bool(true)),
+        Some(FALSE) => (Literal::Bool, node::LiteralExpr::Bool(false)),
+        Some(Lexeme {
+            kind: TokenKind::Number,
+            text,
+        }) => (
+            Literal::Num,
+            node::LiteralExpr::Num(text.parse().expect("a numeric lexeme has decimal syntax")),
+        ),
+        Some(Lexeme {
+            kind: TokenKind::String,
+            text,
+        }) => {
+            let contents = &text[1..text.len() - 1];
+            let key = if contents.contains('\\') {
+                let decoded = unescaper::unescape(contents).map_err(|error| {
+                    let checkpoint = report.checkpoint();
+                    report.add_diagnostic(
+                        Diagnostic::error(loc, "Invalid escape in string literal")
+                            .with_note(error.to_string()),
+                    );
+                    Failure::Throw(checkpoint)
+                })?;
+                input.state().intern(decoded)
+            } else {
+                input.state().intern(contents)
+            };
+            (Literal::Str, node::LiteralExpr::Str(key))
         }
-    })
+        Some(token) => {
+            return Err(Diagnostic::error(loc, format!("unexpected token `{token}`")).into());
+        }
+        None => return Err(Diagnostic::error(loc, "unexpected end of input").into()),
+    };
+
+    input.advance();
+    input
+        .state()
+        .insert_token(SemanticToken::Literal(kind), loc);
+    Ok(literal)
 }
 
 /// Parser for types in the language, which may include polymorphic type variables.
@@ -1156,10 +1177,10 @@ pub const fn type_scheme_parser<'t>() -> impl const KolaCombinator<'t, Id<node::
         let kinded = symbol(Symbol::TypeVar)
             .map_to_node(node::TypeVar)
             .then(
-                ctrl(CtrlT::COLON)
+                ctrl(Ctrl::Colon)
                     .ignore_then(kind_name_parser().throw("Expected kind annotation after ':'")),
             )
-            .delimited_by(open_delim(OpenT::PAREN), close_delim(CloseT::PAREN))
+            .delimited_by(open_delim(Delim::Paren), close_delim(Delim::Paren))
             .map_to_node(|(var, kind)| node::TypeVarBind {
                 var,
                 kind: Some(kind),
@@ -1171,7 +1192,7 @@ pub const fn type_scheme_parser<'t>() -> impl const KolaCombinator<'t, Id<node::
 
     // hindley milner only allows standard polymorphism (top-level forall)
     // higher-rank polymorphism (nested forall) is undecidable for full type-inference
-    let forall = kw(KwT::FORALL)
+    let forall = kw(Kw::Forall)
         .ignore_then(
             type_var_bind()
                 .repeated()
@@ -1179,7 +1200,7 @@ pub const fn type_scheme_parser<'t>() -> impl const KolaCombinator<'t, Id<node::
                 .collect::<Slice<_>>()
                 .throw("Expected at least one type variable after 'forall'"),
         )
-        .then_ignore(ctrl(CtrlT::DOT))
+        .then_ignore(ctrl(Ctrl::Dot))
         .map_to_node(node::ForallBinder);
 
     forall
@@ -1197,8 +1218,8 @@ pub const fn type_scheme_parser<'t>() -> impl const KolaCombinator<'t, Id<node::
 pub const fn type_bind_parser<'t>() -> impl const KolaCombinator<'t, Id<node::TypeBind>> {
     group((
         vis_parser(),
-        kw(KwT::TYPE).ignore_then(type_name_parser()),
-        op(OpT::ASSIGN).ignore_then(type_scheme_parser()),
+        kw(Kw::Type).ignore_then(type_name_parser()),
+        op(Op::Assign).ignore_then(type_scheme_parser()),
     ))
     .map_to_node(|(vis, name, ty_scheme)| node::TypeBind {
         vis,
@@ -1224,18 +1245,71 @@ mod tests {
 
     macro_rules! parse_str_with {
         ($text:expr, $parser:expr, $interner:expr $(,)?) => {{
+            let text = $text;
             let mut paths = SourcePaths::default();
             let file = paths.intern(Utf8Path::new("test.kl"));
             let mut report = Report::new();
-            let tokens = lex_file(file, $text, &mut report);
+            let tokens = lex_file(file, text, &mut report);
             assert!(report.is_empty(), "{report:?}");
-            let input = ParseInput::new(file, tokens, $interner, &mut paths);
+            let input = ParseInput::new(file, text, tokens, $interner, &mut paths);
             try_parse_with(input, $parser)
         }};
     }
 
     macro_rules! try_parse_str_with {
         ($($args:tt)*) => { parse_str_with!($($args)*).unwrap() };
+    }
+
+    #[test]
+    fn invalid_string_escape_reports_the_literal_span() {
+        let mut interner = StrInterner::default();
+        let source = r#""bad \q""#;
+        let Err(diagnostic) = parse_str_with!(source, expr_parser(), &mut interner) else {
+            panic!("expected an invalid escape");
+        };
+        assert_eq!(diagnostic.message, "Invalid escape in string literal");
+        assert_eq!(diagnostic.loc.span, kola_span::Span::new(0, source.len()));
+    }
+
+    #[test]
+    fn interns_plain_and_escaped_strings_as_the_same_value() {
+        let mut interner = StrInterner::default();
+        for source in [r#""A""#, r#""\x41""#] {
+            let ParseResult { node, tokens, .. } =
+                try_parse_str_with!(source, super::literal_parser(), &mut interner);
+            let node::LiteralExpr::Str(key) = node else {
+                panic!("expected a string literal");
+            };
+            assert_eq!(&interner[key], "A");
+            assert!(matches!(
+                tokens.as_slice(),
+                [(super::SemanticToken::Literal(super::Literal::Str), _)]
+            ));
+        }
+    }
+
+    #[test]
+    fn less_than_spelling_has_distinct_grammatical_roles() {
+        use crate::semantic::{Delim, Op, SemanticToken};
+
+        let source = "{ type Decision = < Yes >, _name = 1 < 2 }";
+        let mut interner = StrInterner::default();
+        let parsed = try_parse_str_with!(source, module_parser(), &mut interner);
+        assert!(parsed.recovered.is_empty(), "{:?}", parsed.recovered);
+        let roles: Vec<_> = parsed
+            .tokens
+            .into_iter()
+            .filter_map(|(role, loc)| {
+                (&source[loc.span.start..loc.span.end] == "<").then_some(role)
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                SemanticToken::Open(Delim::Angle),
+                SemanticToken::Op(Op::Less)
+            ]
+        );
     }
 
     #[test]

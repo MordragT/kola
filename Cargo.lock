@@ -985,11 +985,10 @@ name = "kola-lexer"
 version = "0.1.0"
 dependencies = [
  "camino",
- "derive_more",
  "kola-print",
  "kola-span",
- "pastey",
- "serde",
+ "strum",
+ "thiserror",
  "unscanny",
 ]
 
